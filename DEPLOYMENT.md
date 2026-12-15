@@ -6,7 +6,9 @@
 |---|---|
 | 類型 | Web Service（不是 Static Site） |
 | Repository | https://github.com/AlvinHii/breakfast-ordering-system |
-| Branch | feature/postgresql-integration |
+| Service Name | beining-breakfast |
+| Branch | main |
+| Auto-Deploy | After CI Checks Pass |
 | Runtime | Node |
 | Region | Singapore |
 | Plan | Free，確認畫面顯示 $0/month |
@@ -26,6 +28,6 @@
 
 Render Free 閒置後休眠，下次訪問需等待喚醒，不保證全天候立即回應。報告前先開啟並測試。若超過免費限制，先查看控制台，不自動升級付費。
 
-公開 Git URL 部署不一定支援自動更新。修改推送後，在 Render 使用 Manual Deploy；連接 Git Provider 則依平台設定部署。
+使用已連接 GitHub 的 Render 服務。修改合併到 `main` 後，GitHub Actions 會執行測試，通過後 Render 才會自動部署。現有服務請在 Render 的 Settings 確認上表設定，詳見 [CI/CD 操作說明](docs/CI-CD.md)。
 
 執行 `npm run test:pooled` 驗證點餐、交易、照片重啟保存、版本升級及正式登入。部署後以公開網址確認 /healthz、菜單、註冊、下單與接單。

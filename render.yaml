@@ -1,8 +1,9 @@
 services:
   - type: web
-    name: breakfast-ordering-system
+    name: beining-breakfast
     runtime: node
-    branch: feature/postgresql-integration
+    branch: main
+    autoDeployTrigger: checksPass
     region: singapore
     plan: free
     buildCommand: npm ci
