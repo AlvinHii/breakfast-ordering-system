@@ -2,9 +2,9 @@
 
 ## 更新流程
 
-組員建立功能分支 → push 到 GitHub → Actions 自動測試 → 建立 PR → 組長審查並合併 main → main 測試通過 → Render 部署。
+組員將功能分支推上 GitHub → 開啟以 main 為目標的 PR → Actions 自動測試 → 組長審查並合併 → main 測試通過 → Render 部署。
 
-CI 設定在 `.github/workflows/ci.yml`，push、PR 和手動執行都會觸發。使用 Node.js 24.12.0，先執行 `npm ci`、檢查所有已追蹤的 JavaScript 語法，再執行 `npm test`。
+CI 設定在 `.github/workflows/ci.yml`。開啟或更新以 `main` 為目標的 PR 時會測試，合併或推送到 `main` 後會測試該版本。也可從 Actions 手動執行。使用 Node.js 24.12.0，先執行 `npm ci`、檢查所有已追蹤的 JavaScript 語法，再執行 `npm test`。
 
 每次測試都建立臨時 PostgreSQL 18 服務，使用專用測試帳密。測試涵蓋登入權限、菜單與設定、訂單流程、點數交易、照片保存和重啟後資料保存。測試不需要 Neon 的 DATABASE_URL，也不需要 Google／GitHub 登入密鑰，不會操作正式資料庫。OAuth 完整授權不在這組測試範圍。
 
@@ -34,7 +34,7 @@ Render 在 main 沒有檢查或有失敗檢查時不自動部署；全數通過�
 
 ## 報告說明
 
-「每次推送程式碼，GitHub Actions 都會用獨立測試資料庫檢查。合併 main 後，測試通過才由 Render 自動更新網站。」
+「開啟或更新 PR 時，GitHub Actions 會用獨立測試資料庫檢查。合併 main 後，該版本測試通過才由 Render 自動更新網站。」
 
 只有在 GitHub 實際綠燈且 Render 已核對同一版部署後，才能說整條 CI/CD 已驗證。
 

@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: breakfast-ordering-system
+    name: beining-breakfast
     runtime: node
     branch: main
     autoDeployTrigger: checksPass

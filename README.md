@@ -138,7 +138,7 @@ node server.js
 
 ## 驗證與部署範圍
 
-- CI/CD：push 與 PR 會由 GitHub Actions 使用臨時 PostgreSQL 自動測試；Render 設為 main 的檢查通過後部署。現有服務需完成一次性設定，見 [CI/CD 操作說明](docs/CI-CD.md)。
+- CI/CD：以 `main` 為目標的 PR 和推送到 `main` 的版本，會由 GitHub Actions 使用臨時 PostgreSQL 自動測試。Render 的一次性設定見 [CI/CD 操作說明](docs/CI-CD.md)。
 
 - `npm test`：使用隔離的 PostgreSQL 測試 schema，測完自動清除測試資料。
 - `npm run test:pooled`：使用 Neon 對應的池化網址重跑相同測試，不改寫 `.env`。
