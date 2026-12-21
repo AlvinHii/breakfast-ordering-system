@@ -212,6 +212,7 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     // 僅在本次測試專屬 schema 模擬舊版結構。
     await imported.pool.query(`ALTER TABLE "${importedSchema}".menu DROP COLUMN sold_out_date`);
     await imported.pool.query(`ALTER TABLE "${importedSchema}".orders DROP COLUMN remark`);
+    await imported.pool.query(`ALTER TABLE "${importedSchema}".settings DROP COLUMN slot_capacity`);
     await imported.pool.query(`UPDATE "${importedSchema}".system_state SET value='1'::jsonb WHERE key='schema_version'`);
     const upgraded = await start(importedSchema);
     assert.equal((await api('/api/me', { instance: upgraded, cookie: customer })).value.points, 2);
@@ -219,7 +220,8 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.equal(orders.length, 2);
     assert.equal(orders[0].remark, '');
     const version = await imported.pool.query(`SELECT value FROM "${importedSchema}".system_state WHERE key='schema_version'`);
-    assert.equal(version.rows[0].value, 3);
+    assert.equal(version.rows[0].value, 4);
+    assert.equal((await imported.pool.query(`SELECT slot_capacity FROM "${importedSchema}".settings`)).rows[0].slot_capacity, 0);
     await stop(upgraded);
   });
   await t.test('production replaces public admin password, disables demo login and sends secure cookies', async () => {
@@ -243,5 +245,37 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.equal(response.status, 200);
     assert.match(response.headers.get('set-cookie'), /; Secure/);
     await stop(production);
+  });
+  await t.test('pickup slot capacity blocks full 15-minute slots, frees cancelled portions and survives restart', async () => {
+    const settings = { open: '00:00', close: '23:59', accepting: true, pointRate: 30 };
+    await api('/api/boss/settings', { cookie: boss, method: 'PUT', body: { ...settings, slotCapacity: 201 }, status: 400 });
+    await api('/api/boss/settings', { cookie: customer, method: 'PUT', body: { ...settings, slotCapacity: 4 }, status: 403 });
+    await api('/api/boss/settings', { cookie: boss, method: 'PUT', body: { ...settings, slotCapacity: 4 } });
+    // 09:00 時段已有一筆已取餐訂單（3 份）；已取消的訂單不佔名額。
+    let shop = (await api('/api/menu')).value.shop;
+    assert.equal(shop.slotCapacity, 4);
+    assert.equal(shop.slotMinutes, 15);
+    assert.equal(shop.slotLoad['09:00'], 3);
+    const portions = (qty, pickupTime) => ({ ...orderBody, pickupTime, items: [{ ...orderBody.items[0], qty }] });
+    const full = await api('/api/orders', { cookie: customer, body: portions(2, '09:10'), status: 409 });
+    assert.match(full.value.error, /09:00–09:14 的取餐時段已滿（剩 1 份/);
+    const last = (await api('/api/orders', { cookie: customer, body: portions(1, '09:05'), status: 201 })).value;
+    assert.equal((await api('/api/menu')).value.shop.slotLoad['09:00'], 4);
+    await api('/api/orders', { cookie: customer, body: portions(2, '09:15'), status: 201 });
+    await api(`/api/orders/${last.id}/cancel`, { cookie: customer, body: {} });
+    shop = (await api('/api/menu')).value.shop;
+    assert.equal(shop.slotLoad['09:00'], 3);
+    assert.equal(shop.slotLoad['09:15'], 2);
+    // 只剩 1 份時，兩張同時送出的訂單只有一張成功。
+    const responses = await Promise.all([1, 2].map(() => fetch(app.url + '/api/orders', {
+      method: 'POST', headers: { Cookie: customer, 'Content-Type': 'application/json' }, body: JSON.stringify(portions(1, '09:10')),
+    })));
+    assert.deepEqual(responses.map(r => r.status).sort(), [201, 409]);
+    await stop(app);
+    app = await start();
+    assert.equal((await api('/api/boss/settings', { cookie: boss })).value.slotCapacity, 4);
+    assert.equal((await api('/api/menu')).value.shop.slotLoad['09:00'], 4);
+    const stored = await storage.pool.query(`SELECT slot_capacity FROM "${schema}".settings`);
+    assert.equal(stored.rows[0].slot_capacity, 4);
   });
 });

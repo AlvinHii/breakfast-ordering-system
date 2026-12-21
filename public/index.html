@@ -207,14 +207,22 @@ function addFromDialog() {
 
 // ─────────── 購物車 ───────────
 const subtotal = () => cart.reduce((s, c) => s + lineCalc(c).unit * c.qty, 0);
+const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+// 可選的取餐時間。老闆有設定時段容量時，算出每個時間所在時段還剩幾份；份數不夠放下這張訂單就不能選
 function pickupSlots() {
   const s = data.shop;
   if (!s.canOrder) return [];
   const [eh, em] = s.earliestPickup.split(':').map(Number), [ch, cm] = s.close.split(':').map(Number);
+  const need = cart.reduce((n, c) => n + c.qty, 0);
   const out = [];
-  for (let m = eh * 60 + em; m <= ch * 60 + cm; m += 5) out.push(`${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
+  for (let m = eh * 60 + em; m <= ch * 60 + cm; m += 5) {
+    if (!s.slotCapacity) { out.push({ time: hhmm(m), left: null, full: false }); continue; }
+    const left = Math.max(0, s.slotCapacity - (s.slotLoad[hhmm(Math.floor(m / s.slotMinutes) * s.slotMinutes)] || 0));
+    out.push({ time: hhmm(m), left, full: left === 0 || left < need });
+  }
   return out;
 }
+function slotLabel(x) { return x.left === null ? x.time : `${x.time}（${x.full ? (x.left ? `只剩 ${x.left} 份` : '已額滿') : `剩 ${x.left} 份`}）`; }
 function renderCart() {
   // 下架的品項自動移除；今日售完的品項也移除並提示顧客
   const gone = cart.filter((c) => lineInfo(c) && lineInfo(c).soldOut).map((c) => lineInfo(c).name);
@@ -222,7 +230,8 @@ function renderCart() {
   if (gone.length) toast(`「${[...new Set(gone)].join('、')}」今日已售完，已從訂單移除`, 'bad');
   const sub = subtotal();
   const slots = pickupSlots();
-  const prevPick = $('#pickSel')?.value;
+  const open = slots.filter((x) => !x.full);
+  const prevPick = open.some((x) => x.time === $('#pickSel')?.value) ? $('#pickSel').value : (open[0] || {}).time;
   const maxPts = me && me.role === 'customer' ? Math.min(me.points, sub) : 0;
   const prevPts = Math.min(Number($('#ptsIn')?.value || 0), maxPts);
   const ae = document.activeElement;
@@ -234,13 +243,15 @@ function renderCart() {
       <div class="qty"><button class="ghost" onclick="chg(${i},-1)">−</button>${c.qty}<button class="ghost" onclick="chg(${i},1)">＋</button></div></div>`; }).join('')
     : '<p class="muted">點選餐點加入訂單</p>'}
     <label>預定取餐時間</label>
-    ${slots.length ? `<select id="pickSel">${slots.map((t) => `<option ${t === prevPick ? 'selected' : ''}>${t}</option>`).join('')}</select>` : `<div class="muted">${esc(data.shop.reason)}</div>`}
+    ${open.length ? `<select id="pickSel">${slots.map((x) => `<option value="${x.time}" ${x.full ? 'disabled' : ''} ${x.time === prevPick ? 'selected' : ''}>${slotLabel(x)}</option>`).join('')}</select>
+    ${data.shop.slotCapacity ? `<div class="muted">每 ${data.shop.slotMinutes} 分鐘最多 ${data.shop.slotCapacity} 份（套餐 1 個算 1 份），額滿的時段不能選</div>` : ''}`
+    : `<div class="muted">${esc(slots.length ? '今天剩下的取餐時段都已額滿，請減少份數或改天再來' : data.shop.reason)}</div>`}
     ${maxPts > 0 ? `<label>使用點數折抵（1 點 = 1 元，可用 ${maxPts} 點）</label><input id="ptsIn" type="number" min="0" max="${maxPts}" value="${prevPts}" oninput="renderTotals()">` : ''}
     ${cart.length ? `<label for="remarkIn">訂單備註（選填）</label>
     <input id="remarkIn" maxlength="${REMARK_MAX}" placeholder="例如：不要切、袋子分開裝" value="${esc(remark)}" oninput="remark = this.value; $('#remarkCount').textContent = this.value.length" aria-describedby="remarkHelp">
     <div class="muted remark-help" id="remarkHelp"><span>店家接單時會看到</span><span><span id="remarkCount">${remark.length}</span>/${REMARK_MAX}</span></div>` : ''}
     <div id="totals"></div>
-    <button style="width:100%" id="btnSubmit" ${cart.length && slots.length ? '' : 'disabled'}>${me ? '送出訂單' : '登入後送出訂單'}</button>
+    <button style="width:100%" id="btnSubmit" ${cart.length && open.length ? '' : 'disabled'}>${me ? '送出訂單' : '登入後送出訂單'}</button>
     <div class="err hidden" id="cartErr"></div>`;
   $('#btnSubmit').onclick = review;
   // 購物車每分鐘會重畫一次；顧客正在打備註時，把游標放回原位

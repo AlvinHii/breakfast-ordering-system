@@ -60,3 +60,11 @@ CREATE TABLE IF NOT EXISTS photos (
   data BYTEA NOT NULL CHECK (octet_length(data) BETWEEN 1 AND 2097152),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- v4：取餐時段容量上限（每 15 分鐘最多幾份，0 表示不限制）；既有資料預設不限制。
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS slot_capacity INTEGER NOT NULL DEFAULT 0;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'settings_slot_capacity_range' AND conrelid = 'settings'::regclass) THEN
+    ALTER TABLE settings ADD CONSTRAINT settings_slot_capacity_range CHECK (slot_capacity BETWEEN 0 AND 200);
+  END IF;
+END $$;

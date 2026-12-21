@@ -20,6 +20,8 @@ const MAX_BODY = 4 * 1024 * 1024;          // 4 MB（含 base64 照片）
 const MAX_PHOTO = 2 * 1024 * 1024;         // 照片解碼後最多 2 MB
 const SESSION_MS = 7 * 24 * 3600 * 1000;   // 登入保留 7 天
 const MIN_LEAD = 15;                       // 取餐時間至少在下單後 15 分鐘
+const SLOT_MIN = 15;                       // 取餐時段容量以每 15 分鐘為一個時段
+const SLOT_CAP_MAX = 200;                  // 每個時段最多可設定的份數
 
 const S = {
   PENDING: '待接單', ACCEPTED: '已接單', READY: '製作完成',
@@ -59,6 +61,7 @@ function shopState() {
     date, now: minutes, open: s.open, close: s.close, accepting: s.accepting,
     canOrder: !reason, reason, earliestPickup: reason ? null : toHHMM(earliest),
     pointRate: s.pointRate, minLead: MIN_LEAD,
+    slotCapacity: s.slotCapacity || 0, slotMinutes: SLOT_MIN,
   };
 }
 
@@ -113,7 +116,7 @@ function checkPassword(user, pw) {
 function seed() {
   db = {
     seq: { user: 0, menu: 0, combo: 0, order: 0, rating: 0 },
-    settings: { open: '06:00', close: '21:00', accepting: true, pointRate: 30 },
+    settings: { open: '06:00', close: '21:00', accepting: true, pointRate: 30, slotCapacity: 0 },
     users: [], menu: [], combos: [], orders: [], ratings: [], sessions: {},
   };
   const addUser = (username, pw, name, role) => db.users.push({
@@ -156,6 +159,7 @@ function load() {
     db.seq[key] = Math.max(Number(db.seq[key]) || 0, ...db[table].map(row => row.id));
   }
   if (!db.sessions) db.sessions = {};
+  if (!Number.isInteger(db.settings.slotCapacity)) db.settings.slotCapacity = 0;   // 舊資料沒有時段容量，預設不限制
   if (PRODUCTION) {
     // 僅替換已知公開預設密碼，既有自訂密碼不在每次部署時重設。
     for (const user of db.users.filter(user => user.role === 'boss' && checkPassword(user, 'boss1234'))) {
@@ -264,6 +268,21 @@ function getOrder(id) { return db.orders.find((o) => o.id === Number(id)) || fai
 // 今日售完：soldOutDate 等於今天（台北時區）才算售完，隔天自動恢復，不用老闆手動改回來
 const isSoldOut = (m, today = taipeiNow().date) => !!m && m.soldOutDate === today;
 
+// 取餐時段容量：每 15 分鐘一個時段。單品 1 個算 1 份，套餐 1 個也算 1 份；已拒絕、已取消的訂單不佔名額。
+const slotStart = (min) => Math.floor(min / SLOT_MIN) * SLOT_MIN;
+const orderPortions = (items) => items.reduce((s, l) => s + l.qty, 0);
+function slotLoad(date) {
+  const load = {};
+  for (const o of db.orders) {
+    if (o.date !== date || o.status === S.REJECTED || o.status === S.CANCELLED) continue;
+    const key = toHHMM(slotStart(toMin(o.pickupTime)));
+    load[key] = (load[key] || 0) + orderPortions(o.items);
+  }
+  return load;
+}
+// 有設定容量時，訂單增減會改變各時段剩餘份數，通知所有頁面重新讀取
+function emitSlots() { if (db.settings.slotCapacity) emitMenu(); }
+
 // 檢查顧客選的客製選項，算出加價和要印在訂單上的文字
 function resolveChoices(m, picked) {
   const src = picked && typeof picked === 'object' && !Array.isArray(picked) ? picked : {};
@@ -296,7 +315,7 @@ function expireOrders() {
       changed = true;
     }
   }
-  if (changed) save();
+  if (changed) { save(); emitSlots(); }
 }
 
 // 登入失敗太多次就暫時鎖住（防止有人一直猜密碼）
@@ -388,7 +407,7 @@ route('GET', '/api/menu', () => {
   const sales = Object.values(salesBy(db.orders.filter((o) => o.date.startsWith(month) && ACTIVE_SALE.includes(o.status))));
   const popular = sales.filter((s) => s.qty > 0).sort((a, b) => b.qty - a.qty).slice(0, 3).map((s) => s.ref);
   return {
-    shop: st,
+    shop: { ...st, slotLoad: st.slotCapacity ? slotLoad(st.date) : {} },
     menu: db.menu.filter((m) => m.available).map((m) => ({ ...m, soldOut: isSoldOut(m, st.date) })),
     combos: db.combos.filter((c) => c.available).map((c) => {
       const contents = c.items.map((i) => { const m = db.menu.find((x) => x.id === i.ref) || {}; return { ...i, name: m.name || '?', groups: m.groups || [], soldOut: isSoldOut(m, st.date) }; });
@@ -444,6 +463,16 @@ route('POST', '/api/orders', (c) => {
   if (pmin < st.now + MIN_LEAD) fail(400, `取餐時間至少需間隔${MIN_LEAD}分鐘`);
   if (pmin > toMin(st.close)) fail(400, `取餐時間需在今日營業時間內（${st.open}–${st.close}）`);
 
+  // 時段容量上限：同一個 15 分鐘時段的份數加上這張訂單不能超過老闆設定的上限
+  if (st.slotCapacity) {
+    const start = slotStart(pmin);
+    const used = slotLoad(st.date)[toHHMM(start)] || 0;
+    const want = orderPortions(lines);
+    if (used + want > st.slotCapacity) {
+      fail(409, `${toHHMM(start)}–${toHHMM(start + SLOT_MIN - 1)} 的取餐時段已滿（剩 ${Math.max(0, st.slotCapacity - used)} 份，這張訂單共 ${want} 份），請改選其他時間`);
+    }
+  }
+
   const subtotal = lines.reduce((s, l) => s + l.price * l.qty, 0);
   let usePoints = Math.max(0, Math.floor(Number(c.body.usePoints) || 0));
   if (usePoints > c.user.points) fail(400, '點數不足');
@@ -460,6 +489,7 @@ route('POST', '/api/orders', (c) => {
   db.orders.push(o);
   save();
   emitOrder(o);
+  emitSlots();
   if (usePoints) emitUser(c.user);
   c.status = 201;
   return o;
@@ -473,7 +503,7 @@ route('POST', '/api/orders/:id/cancel', (c) => {
   if (o.status !== S.PENDING) fail(400, '店家已處理這筆訂單，無法取消，請聯絡店家');
   setStatus(o, S.CANCELLED);
   refund(o);
-  save(); emitOrder(o);
+  save(); emitOrder(o); emitSlots();
   return o;
 }, 'customer');
 
@@ -538,7 +568,7 @@ route('POST', '/api/boss/orders/:id/reject', (c) => {
   o.rejectReason = str(c.body.reason, 50, '拒絕原因', { required: false }) || '店家無法接單';
   setStatus(o, S.REJECTED);
   refund(o);
-  save(); emitOrder(o);
+  save(); emitOrder(o); emitSlots();
   return o;
 }, 'boss');
 
@@ -561,7 +591,7 @@ route('POST', '/api/boss/orders/:id/cancel', (c) => {
   if ([S.REJECTED, S.CANCELLED].includes(o.status)) fail(400, '訂單已經結束');
   setStatus(o, S.CANCELLED);
   refund(o, { deductEarned: true });   // 退回使用的點數，並扣回這筆訂單產生的點數
-  save(); emitOrder(o);
+  save(); emitOrder(o); emitSlots();
   return o;
 }, 'boss');
 
@@ -666,7 +696,10 @@ route('PUT', '/api/boss/settings', (c) => {
   const open = toMin(b.open), close = toMin(b.close);
   if (open === null || close === null) fail(400, '營業時間格式需為 HH:MM');
   if (open >= close) fail(400, '打烊時間需晚於開店時間');
-  db.settings = { open: b.open, close: b.close, accepting: !!b.accepting, pointRate: int(b.pointRate, 1, 1000, '點數門檻') };
+  db.settings = {
+    open: b.open, close: b.close, accepting: !!b.accepting, pointRate: int(b.pointRate, 1, 1000, '點數門檻'),
+    slotCapacity: int(b.slotCapacity ?? 0, 0, SLOT_CAP_MAX, '每個時段的份數上限'),
+  };
   save(); emitMenu(); return db.settings;
 }, 'boss');
 

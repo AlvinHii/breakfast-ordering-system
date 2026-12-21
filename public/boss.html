@@ -89,8 +89,11 @@
       <p class="muted">顧客只能在營業時間內點餐；取餐時間需在下單後 15 分鐘以上、打烊前。</p>
       <label class="inline"><input type="checkbox" name="accepting"> 接受新訂單（臨時休息可關閉）</label>
       <label>會員點數：每消費多少元得 1 點</label><input type="number" name="pointRate" min="1" max="1000" required>
+      <label>取餐時段容量：每 15 分鐘最多幾份（0 = 不限制）</label><input type="number" name="slotCapacity" min="0" max="200" required>
+      <p class="muted">單品 1 個算 1 份，套餐 1 個也算 1 份；已拒絕、已取消的訂單不佔名額。額滿的時段顧客不能選。</p>
       <button style="margin-top:14px">儲存</button>
     </form>
+    <div class="panel" id="slotPanel" style="max-width:460px;margin-top:14px"></div>
   </section>
 </div>
 
@@ -188,6 +191,23 @@ $$('#nav button').forEach((b) => (b.onclick = () => show(b.dataset.tab)));
 
 // ─────────── 訂單 ───────────
 async function loadOrders() { orders = await api('/api/boss/orders'); renderOrders(); }
+// 今日各取餐時段已訂份數（設定頁顯示，訂單一有變動就重算）
+function renderSlotLoad() {
+  const box = $('#slotPanel');
+  if (!box || !settings) return;
+  const cap = settings.slotCapacity, load = {};
+  for (const o of orders) {
+    if (o.date !== todayStr() || ['已拒絕', '已取消'].includes(o.status)) continue;
+    const [h, m] = o.pickupTime.split(':').map(Number), start = Math.floor((h * 60 + m) / 15) * 15;
+    const key = `${String(Math.floor(start / 60)).padStart(2, '0')}:${String(start % 60).padStart(2, '0')}`;
+    load[key] = (load[key] || 0) + o.items.reduce((s, l) => s + l.qty, 0);
+  }
+  const rows = Object.entries(load).sort(([a], [b]) => a.localeCompare(b));
+  box.innerHTML = `<h2>今日各時段已訂份數</h2>`
+    + (rows.length ? `<table>${rows.map(([t, n]) => `<tr><td>${t} 起 15 分鐘</td><td>${n}${cap ? ` / ${cap} 份` : ' 份'}</td><td>${cap && n >= cap ? '<span class="status st-bad">已額滿</span>' : ''}</td></tr>`).join('')}</table>`
+      : '<p class="muted">今天還沒有訂單</p>')
+    + (cap ? '' : '<p class="muted">目前沒有設定時段容量上限，顧客可以選任何時段。</p>');
+}
 const nowMin = () => { const [h, m] = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date()).split(':').map(Number); return h * 60 + m; };
 // 待接單的訂單快到取餐時間時提醒老闆（時間到了系統會自動取消）
 function urgency(o) {
@@ -219,6 +239,7 @@ function orderCard(o, flashId) {
 }
 const todayStr = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(new Date());
 function renderOrders(flashId = null) {
+  renderSlotLoad();
   const by = (s) => orders.filter((o) => o.status === s);
   const byPick = (a, b) => a.pickupTime.localeCompare(b.pickupTime) || a.id - b.id;
   const fill = (id, cnt, list, empty) => { $(cnt).textContent = list.length; $(id).innerHTML = list.length ? list.map((o) => orderCard(o, flashId)).join('') : `<div class="empty">${empty}</div>`; };
@@ -469,15 +490,16 @@ $('#histCsv').onclick = () => {
 async function loadSettings() {
   settings = await api('/api/boss/settings');
   const f = $('#setForm');
-  f.open.value = settings.open; f.close.value = settings.close; f.accepting.checked = settings.accepting; f.pointRate.value = settings.pointRate;
+  f.open.value = settings.open; f.close.value = settings.close; f.accepting.checked = settings.accepting; f.pointRate.value = settings.pointRate; f.slotCapacity.value = settings.slotCapacity ?? 0;
   $('#quickAccept').checked = settings.accepting;
   $('#shopState').textContent = `營業時間 ${settings.open}–${settings.close}${settings.accepting ? '' : '｜目前暫停接單'}`;
+  renderSlotLoad();
 }
 async function saveSettings(patch) {
   try { await api('/api/boss/settings', { method: 'PUT', body: { ...settings, ...patch } }); toast('設定已儲存', 'ok'); loadSettings(); }
   catch (e) { toast(e.message, 'bad'); loadSettings(); }
 }
-$('#setForm').onsubmit = (e) => { e.preventDefault(); const f = e.target; saveSettings({ open: f.open.value, close: f.close.value, accepting: f.accepting.checked, pointRate: Number(f.pointRate.value) }); };
+$('#setForm').onsubmit = (e) => { e.preventDefault(); const f = e.target; saveSettings({ open: f.open.value, close: f.close.value, accepting: f.accepting.checked, pointRate: Number(f.pointRate.value), slotCapacity: Number(f.slotCapacity.value) }); };
 $('#quickAccept').onchange = (e) => saveSettings({ accepting: e.target.checked });
 
 init();
