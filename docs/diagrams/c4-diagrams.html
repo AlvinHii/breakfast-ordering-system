@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>北寧路早餐店 C4 架構圖</title>
+<!--
+  C4 Level 1（系統情境圖）與 Level 2（容器圖）的原始檔。
+  用瀏覽器開啟：c4-diagrams.html?view=context 或 ?view=container。
+  修改後重新輸出 PNG（Windows，需要 Microsoft Edge）：
+    msedge --headless --hide-scrollbars --force-device-scale-factor=2 --window-size=1600,900 --virtual-time-budget=2000 ^
+      --screenshot=c4-context.png "file:///.../c4-diagrams.html?view=context"
+-->
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { width: 1600px; height: 900px; background: #fff; font-family: "Microsoft JhengHei", "Noto Sans TC", "PingFang TC", sans-serif; color: #1b2a3a; position: relative; overflow: hidden; }
+  .topbar { position: absolute; left: 0; top: 0; width: 1600px; height: 10px; background: #12386b; }
+  .kicker { position: absolute; left: 60px; top: 34px; font-size: 15px; letter-spacing: .06em; color: #2a66b0; font-weight: 700; }
+  h1 { position: absolute; left: 60px; top: 58px; font-size: 34px; font-weight: 800; color: #12386b; }
+  .sub { position: absolute; left: 60px; top: 108px; font-size: 16px; color: #5b6b7c; }
+  .box { position: absolute; border-radius: 10px; color: #fff; text-align: center; padding: 16px 14px 14px; box-shadow: 0 2px 6px rgba(0,0,0,.18); }
+  .box .t { font-size: 20px; font-weight: 800; line-height: 1.3; }
+  .box .k { font-size: 13px; opacity: .85; margin: 6px 0 8px; }
+  .box .d { font-size: 14px; line-height: 1.55; opacity: .95; }
+  .person { background: #12386b; padding-top: 34px; }
+  .person::before { content: ""; position: absolute; left: 50%; top: -34px; width: 60px; height: 60px; margin-left: -30px; border-radius: 50%; background: #12386b; box-shadow: 0 2px 6px rgba(0,0,0,.18); }
+  .app { background: #2a66b0; }
+  .system { background: #2a66b0; }
+  .store { background: #2f8a78; border-radius: 10px / 26px; }
+  .ext { background: #6b6f75; }
+  .boundary { position: absolute; border: 2.5px dashed #2a66b0; border-radius: 12px; }
+  .boundary span { position: absolute; left: 14px; top: 8px; font-size: 15px; font-weight: 700; color: #2a66b0; }
+  .lbl { position: absolute; font-size: 13.5px; line-height: 1.45; color: #33475b; background: rgba(255,255,255,.92); padding: 2px 6px; text-align: center; white-space: nowrap; transform: translate(-50%, -50%); }
+  .lbl b { color: #12386b; }
+  .note { position: absolute; font-size: 15px; line-height: 1.6; color: #33475b; }
+  .note h3 { font-size: 16px; color: #12386b; margin-bottom: 4px; }
+  .legend { position: absolute; left: 60px; top: 840px; width: 1480px; display: flex; gap: 46px; font-size: 14px; color: #5b6b7c; border-top: 1px solid #d6dde5; padding-top: 14px; }
+  .legend i { display: inline-block; width: 16px; height: 12px; border-radius: 3px; margin-right: 8px; vertical-align: -1px; }
+  svg { position: absolute; left: 0; top: 0; }
+</style>
+</head>
+<body>
+<div class="topbar"></div>
+<div id="root"></div>
+<script>
+const views = {
+  context: {
+    kicker: 'SOFTWARE ENGINEERING / ARCHITECTURE DESIGN',
+    title: '系統情境圖 System Context Diagram',
+    sub: 'C4 Level 1｜使用者、系統邊界與外部系統',
+    boxes: [
+      { cls: 'person', x: 80, y: 210, w: 300, h: 190, t: '顧客<br>Customer', k: '[Person]', d: '瀏覽菜單、預約取餐時間<br>追蹤訂單進度、評價餐點' },
+      { cls: 'person', x: 80, y: 560, w: 300, h: 200, t: '早餐店老闆<br>Boss', k: '[Person]', d: '接單與更新製作狀態<br>管理菜單、套餐與營業設定<br>查看統計與歷史報表' },
+      { cls: 'system', x: 590, y: 360, w: 440, h: 220, t: '北寧路早餐店<br>線上點餐與製作管理系統', k: '[Software System]', d: '整合點餐、接單、製作與取餐流程<br>會員點數、評價、銷售統計<br>取餐時段容量控管' },
+      { cls: 'ext', x: 1250, y: 230, w: 290, h: 170, t: 'Google OAuth 2.0', k: '[External System]', d: '選用身分驗證服務<br>Google 帳號登入' },
+      { cls: 'ext', x: 1250, y: 560, w: 290, h: 170, t: 'GitHub OAuth 2.0', k: '[External System]', d: '選用身分驗證服務<br>GitHub 帳號登入' },
+    ],
+    arrows: [
+      { a: [380, 290], b: [590, 420], label: [470, 330], text: '點餐、查詢與評價<br><b>[HTTPS]</b>' },
+      { a: [590, 470], b: [380, 360], label: [455, 455], text: '接單結果、取餐號碼、進度通知<br><b>[SSE 即時推播]</b>', dashed: true },
+      { a: [380, 660], b: [590, 540], label: [480, 640], text: '接單出餐、維護菜單與設定<br><b>[HTTPS]</b>' },
+      { a: [1030, 420], b: [1250, 320], label: [1140, 350], text: '第三方登入<br><b>[OAuth 2.0]</b>', dashed: true },
+      { a: [1030, 520], b: [1250, 640], label: [1140, 600], text: '第三方登入<br><b>[OAuth 2.0]</b>', dashed: true },
+    ],
+    notes: [
+      { x: 590, y: 610, w: 560, html: '<h3>設計概念</h3>以一個網站串接顧客與店家作業；第三方登入為選用服務。資料庫、照片保存與部署都在系統內部（見 Level 2 容器圖）。目前範圍不含線上金流、外送平台與簡訊服務。' },
+    ],
+  },
+  container: {
+    kicker: 'SOFTWARE ENGINEERING / ARCHITECTURE DESIGN',
+    title: '容器圖 Container Diagram',
+    sub: 'C4 Level 2｜兩個網頁前端、Node.js 後端（Render）、Neon PostgreSQL 與選用的第三方登入',
+    boundary: { x: 345, y: 150, w: 905, h: 670, label: '北寧路早餐店系統邊界 [System Boundary]' },
+    boxes: [
+      { cls: 'person', x: 50, y: 210, w: 230, h: 175, t: '顧客<br>Customer', k: '[Person]', d: '點餐、預約取餐<br>追蹤訂單與評價' },
+      { cls: 'person', x: 50, y: 590, w: 230, h: 175, t: '早餐店老闆<br>Boss', k: '[Person]', d: '接單、製作與<br>營運管理' },
+      { cls: 'app', x: 390, y: 200, w: 290, h: 200, t: '顧客網頁<br>Customer Web UI', k: '[HTML / CSS / JavaScript]', d: 'index.html + common.js<br>菜單、購物車、預約取餐<br>時段剩餘份數、訂單狀態與評價' },
+      { cls: 'app', x: 390, y: 580, w: 290, h: 200, t: '老闆後台<br>Boss Dashboard', k: '[HTML / CSS / JavaScript]', d: 'boss.html + common.js<br>接單、製作清單、菜單套餐<br>營業與時段容量設定、統計報表' },
+      { cls: 'app', x: 830, y: 270, w: 380, h: 250, t: '後端 API 與推播服務<br>Backend API & SSE', k: '[Node.js 24｜Render Web Service]', d: 'server.js + storage.js<br>REST JSON API、角色權限<br>訂單規則、點數、時段容量檢查<br>SSE 即時推播（/api/events）<br>OAuth 授權碼交換' },
+      { cls: 'store', x: 830, y: 640, w: 380, h: 150, t: '雲端資料庫<br>PostgreSQL Database', k: '[Neon PostgreSQL｜schema breakfast_shop]', d: '帳號、登入狀態、菜單、套餐、訂單<br>評價、營業設定、照片（photos 表）' },
+      { cls: 'ext', x: 1300, y: 240, w: 255, h: 150, t: 'Google OAuth 2.0', k: '[External System]', d: '選用<br>第三方帳號登入' },
+      { cls: 'ext', x: 1300, y: 450, w: 255, h: 150, t: 'GitHub OAuth 2.0', k: '[External System]', d: '選用<br>第三方帳號登入' },
+    ],
+    arrows: [
+      { a: [280, 297], b: [390, 297], label: [335, 270], text: '操作顧客頁' },
+      { a: [280, 677], b: [390, 677], label: [335, 650], text: '操作後台' },
+      { a: [680, 255], b: [830, 330], label: [752, 262], text: '點餐、查詢、評價<br><b>[HTTPS / JSON]</b>' },
+      { a: [830, 380], b: [680, 340], label: [757, 372], text: '訂單狀態與名額更新<br><b>[SSE]</b>', dashed: true },
+      { a: [680, 620], b: [830, 500], label: [735, 545], text: '接單、菜單、設定、照片上傳<br><b>[HTTPS / JSON]</b>' },
+      { a: [830, 520], b: [680, 690], label: [775, 640], text: '新訂單通知<br><b>[SSE]</b>', dashed: true },
+      { a: [1020, 520], b: [1020, 640], label: [1020, 580], text: '交易讀寫、序號與時段鎖<br><b>[SQL over TLS（pg）]</b>' },
+      { a: [1210, 330], b: [1300, 315], label: [1255, 290], text: '<b>[OAuth 2.0]</b>', dashed: true },
+      { a: [1210, 480], b: [1300, 520], label: [1255, 530], text: '<b>[OAuth 2.0]</b>', dashed: true },
+    ],
+    notes: [
+      { x: 1265, y: 640, w: 300, html: '<h3>部署</h3>兩個網頁與 API 由同一個 Node.js 服務提供，部署於 Render Free；GitHub Actions 測試通過後才自動部署。資料與照片都在 Neon，重新部署不會遺失。' },
+    ],
+  },
+};
+
+const v = views[new URLSearchParams(location.search).get('view')] || views.context;
+const root = document.getElementById('root');
+let html = `<div class="kicker">${v.kicker}</div><h1>${v.title}</h1><div class="sub">${v.sub}</div>`;
+if (v.boundary) { const b = v.boundary; html += `<div class="boundary" style="left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px"><span>${b.label}</span></div>`; }
+let svg = `<svg width="1600" height="900"><defs><marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4a5a6c"/></marker></defs>`;
+for (const a of v.arrows) svg += `<line x1="${a.a[0]}" y1="${a.a[1]}" x2="${a.b[0]}" y2="${a.b[1]}" stroke="#4a5a6c" stroke-width="2" ${a.dashed ? 'stroke-dasharray="7 5"' : ''} marker-end="url(#m)"/>`;
+html += svg + '</svg>';
+for (const b of v.boxes) html += `<div class="box ${b.cls}" style="left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px"><div class="t">${b.t}</div><div class="k">${b.k}</div><div class="d">${b.d}</div></div>`;
+for (const a of v.arrows) html += `<div class="lbl" style="left:${a.label[0]}px;top:${a.label[1]}px">${a.text}</div>`;
+for (const n of v.notes || []) html += `<div class="note" style="left:${n.x}px;top:${n.y}px;width:${n.w}px">${n.html}</div>`;
+html += `<div class="legend"><span><i style="background:#12386b"></i>Person 使用者</span><span><i style="background:#2a66b0"></i>Application 應用程式</span><span><i style="background:#2f8a78"></i>Data Store 資料儲存</span><span><i style="background:#6b6f75"></i>External 外部系統</span><span>實線：請求　虛線：推播或選用的外部授權</span></div>`;
+root.innerHTML = html;
+</script>
+</body>
+</html>

@@ -3,7 +3,7 @@
 - 專案名稱：北寧路早餐店 線上點餐與製作管理系統
 - 撰寫日期：2026/10/26
 - 發展者：許能翔，陳科宇，林偉翔，江宗衡，簡誌均
-- 對應文件：專案需求規格文件（SRD）Iteration 2（2026/11/17）
+- 對應文件：專案需求規格文件（SRD）Iteration 3（2026/12/21）
 
 ---
 
@@ -15,6 +15,7 @@
 | 0.2 | Iteration 2 功能與實作說明 | 2026/10/27 |
 | 0.3 | Iteration 2：新增歷史訂單與營收報表（FR-15）、今日售完（FR-16）、再點一次（FR-17）、訂單備註（FR-18）的介面、畫面、資料與類別設計 | 2026/11/15 |
 | 0.4 | 第 1 節更新 Render＋Neon、第 2／3 節補交易與提交後推播、第 5 節實體資料表及照片、第 6 節 Storage 類別、第 7 節部署及第 8 節新設計決策；保留既有介面、截圖與流程；新增項目統一歸入 Iteration 2 | 2026/11/17 |
+| 0.5 | Iteration 3：第 1 節改為 C4 Level 1 系統情境圖與 Level 2 容器圖；新增取餐時段容量上限（FR-22）的介面、流程、畫面（UI-12）、資料（schema v4）、類別與設計議題 11；更新測試紀錄與 CI/CD | 2026/12/21 |
 
 ---
 
@@ -37,19 +38,24 @@
 
 目前前後端程式有介面與 API 分工，但由同一個 Node.js 服務提供靜態頁面與 API，屬單一部署服務，不描述為前後端各自獨立部署。
 
-```mermaid
-flowchart TB
-  browser[顧客／老闆瀏覽器<br/>原生 HTML、CSS、JavaScript]
-  render[Render Free<br/>Node.js HTTP 服務<br/>靜態頁面、JSON API、SSE、權限與訂單邏輯]
-  storage[Storage 資料存取層<br/>pg Pool、交易與參數化 SQL]
-  neon[(Neon PostgreSQL<br/>breakfast_shop schema<br/>業務資料與照片)]
-  oauth[Google／GitHub OAuth]
-  browser <-->|HTTPS／JSON／SSE| render
-  render --> storage
-  storage <-->|TLS| neon
-  browser <-->|授權導向| oauth
-  render <-->|代碼交換與身分取得| oauth
-```
+### 1.1 系統情境圖（C4 Level 1）
+
+<img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/diagrams/c4-context.png" alt="C4 Level 1 系統情境圖">
+
+顧客與老闆是系統的兩種使用者；Google、GitHub OAuth 是選用的外部身分驗證服務。系統不含線上金流、外送平台與簡訊服務。
+
+### 1.2 容器圖（C4 Level 2）
+
+<img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/diagrams/c4-container.png" alt="C4 Level 2 容器圖">
+
+| 容器 | 技術 | 職責 |
+|---|---|---|
+| 顧客網頁 Customer Web UI | HTML／CSS／JavaScript（index.html、common.js） | 菜單、購物車、預約取餐（顯示時段剩餘份數）、我的訂單、評價 |
+| 老闆後台 Boss Dashboard | HTML／CSS／JavaScript（boss.html、common.js） | 接單與製作清單、餐點與套餐、營業與時段容量設定、統計與歷史報表 |
+| 後端 API 與推播服務 | Node.js 24（server.js、storage.js），部署於 Render Free | REST JSON API、角色權限、訂單規則、點數與時段容量檢查、SSE 即時推播、OAuth 授權碼交換 |
+| 雲端資料庫 | Neon PostgreSQL（schema breakfast_shop） | 帳號、登入狀態、菜單、套餐、訂單、評價、營業設定與照片 |
+
+圖檔原始檔為 `docs/diagrams/c4-diagrams.html`，修改後依檔案開頭的指令重新輸出 PNG。
 
 營業時間、取餐序號與統計以台北時區（Asia/Taipei）計算。
 
@@ -74,14 +80,14 @@ flowchart TB
 
 | 介面名稱 | 介面提供者 | 介面使用者 | 連結方式 | 輸入資料 | 輸出資料 | 介面描述 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 取得菜單 | 菜單模組 | 顧客頁 `loadMenu()` | GET /api/menu | — | 營業狀態、上架餐點（含選項群組）、上架套餐（含各品項選項群組）、評分摘要、本月熱門前 3 名 | 不需登入 |
+| 取得菜單 | 菜單模組 | 顧客頁 `loadMenu()` | GET /api/menu | — | 營業狀態（含 slotCapacity、slotMinutes 與今日各時段已訂份數 slotLoad）、上架餐點（含選項群組）、上架套餐（含各品項選項群組）、評分摘要、本月熱門前 3 名 | 不需登入 |
 | 取得評論 | 統計與評價模組 | 顧客頁 `openItem()` | GET /api/ratings/:ref | ref（如 `item:4`、`combo:1`） | 最近 30 則評論，姓名只顯示第一個字 | 品項對話框顯示評論 |
 
 ### 2.3 顧客訂單（FR-4～FR-8）
 
 | 介面名稱 | 介面提供者 | 介面使用者 | 連結方式 | 輸入資料 | 輸出資料 | 介面描述 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 送出訂單 | 訂單模組 | 顧客頁 `review()` | POST /api/orders | items[type, ref, qty, choices 或 parts]、pickupTime、usePoints、remark（選填，50 字內） | 訂單（狀態：待接單、number 為 null） | 伺服器依選項群組重新計價，檢查營業時間、取餐時間、數量 1–20、點數；成功回 201 |
+| 送出訂單 | 訂單模組 | 顧客頁 `review()` | POST /api/orders | items[type, ref, qty, choices 或 parts]、pickupTime、usePoints、remark（選填，50 字內） | 訂單（狀態：待接單、number 為 null） | 伺服器依選項群組重新計價，檢查營業時間、取餐時間、數量 1–20、點數與時段容量；成功回 201，時段額滿回 409 |
 | 我的訂單 | 訂單模組 | 顧客頁 `loadOrders()` | GET /api/my/orders | — | 最近 50 筆訂單 | 「我的訂單」進度條 |
 | 顧客取消 | 訂單模組 | 顧客頁 `cancelOrder()` | POST /api/orders/:id/cancel | 訂單 id | 訂單 | 僅限待接單，退回使用的點數 |
 | 評價 | 統計與評價模組 | 顧客頁 `openRate()` | POST /api/orders/:id/rate | ratings[ref, stars 0–5, comment 200 字內] | 訂單（rated 為 true） | 製作完成或已取餐後可評價，每筆訂單一次 |
@@ -90,7 +96,7 @@ flowchart TB
 
 | 介面名稱 | 介面提供者 | 介面使用者 | 連結方式 | 輸入資料 | 輸出資料 | 介面描述 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 事件串流 | 即時推播模組 | common.js `connectEvents()` | GET /api/events（text/event-stream） | cookie | `order`、`me`、`menu` 事件 | 訂單變動推給老闆與該顧客；點數變動推給本人；菜單或設定變動推給所有連線；每 25 秒送心跳 |
+| 事件串流 | 即時推播模組 | common.js `connectEvents()` | GET /api/events（text/event-stream） | cookie | `order`、`me`、`menu` 事件 | 訂單變動推給老闆與該顧客；點數變動推給本人；菜單或設定變動推給所有連線；有設定時段容量時，新訂單、拒絕、取消、逾時取消也送 `menu` 事件讓頁面重算剩餘份數；每 25 秒送心跳 |
 
 ### 2.5 老闆後台（FR-9～FR-16）
 
@@ -105,7 +111,7 @@ flowchart TB
 | 今日售完 | 菜單模組 | 後台 `toggleSoldOut()` | POST /api/boss/menu/:id/soldout | soldOut（true／false） | 餐點（含 soldOutDate） | 寫入或清除今天的台北日期；`/api/menu` 回傳 soldOut 旗標，套餐內任一項售完即整個套餐 soldOut；下單時以 `isSoldOut()` 阻擋 |
 | 套餐管理 | 菜單模組 | 後台 `editCombo()`、`delCombo()` | POST /api/boss/combos；PUT、DELETE /api/boss/combos/:id | 名稱、價格、說明、items[ref, qty]、照片、上架狀態 | 套餐 | 套餐內每項數量 1–10 |
 | 上傳照片 | 菜單模組 | 後台 `bindPhoto()` | POST /api/boss/upload | dataUrl（前端已縮圖的 base64） | 照片網址 | PNG／JPG／WEBP／GIF，解碼後非空且 2 MB 內，檔名隨機，內容保存 PostgreSQL photos |
-| 營業設定 | 設定模組 | 後台 `saveSettings()` | GET、PUT /api/boss/settings | open、close、accepting、pointRate | 設定 | 打烊需晚於開店；點數門檻 1–1000 元 |
+| 營業設定 | 設定模組 | 後台 `saveSettings()` | GET、PUT /api/boss/settings | open、close、accepting、pointRate、slotCapacity | 設定 | 打烊需晚於開店；點數門檻 1–1000 元；時段容量 0–200 份（0 為不限制） |
 | 銷售統計 | 統計與評價模組 | 後台 `loadStats()` | GET /api/boss/stats?range=today、month、all | range | 有效訂單數、營業額、客單價、點數折抵、銷售排行、各狀態數、評價分布 | 有效訂單為已接單、製作完成、已取餐 |
 | 歷史報表 | 統計與評價模組 | 後台 `loadHistory()` | GET /api/boss/history?from=YYYY-MM-DD&to=YYYY-MM-DD | from、to | 區間摘要（有效訂單數、營業額、客單價、點數折抵、各狀態數）、每日營業額、訂單明細（最多 500 筆）與是否截斷 | 區間最多 366 天；日期格式錯誤或順序顛倒回 400；CSV 由前端 `historyCsv()` 依回傳明細產生 |
 
@@ -146,10 +152,10 @@ flowchart TD
   F -- "是" --> B
   F -- "否" --> G{"已登入？"}
   G -- "否" --> H["登入、註冊或第三方登入"] --> I
-  G -- "是" --> I["選擇取餐時間<br/>輸入折抵點數"]
+  G -- "是" --> I["選擇取餐時間（額滿時段不能選）<br/>輸入折抵點數"]
   I --> J["確認視窗核對明細"]
   J --> K["送出訂單"]
-  K --> L{"伺服器檢查<br/>營業時間、取餐時間、選項、數量、點數"}
+  K --> L{"伺服器檢查<br/>營業時間、取餐時間、選項、數量、點數、時段容量"}
   L -- "不通過" --> M["顯示錯誤訊息"] --> I
   L -- "通過" --> N["建立訂單：待接單<br/>扣除折抵點數"]
   N --> DB{"資料庫提交成功？"}
@@ -253,7 +259,7 @@ sequenceDiagram
 
 ## 4. 使用者畫面設計 (User Interface Design)
 
-本節為 SRD「使用者介面分析」UI-01～UI-11 的進階設計。
+本節為 SRD「使用者介面分析」UI-01～UI-12 的進階設計。
 
 ### 4.1 視覺設計原則
 
@@ -284,11 +290,12 @@ sequenceDiagram
 | 編號 | 畫面 | 說明 |
 | --- | --- | --- |
 | UI-06 | 訂單看板 | 待接單、製作清單、待取餐、今日已結束；新訂單提示音與閃爍；10 分鐘內未接單顯示紅色提醒 |
-| UI-07 | 餐點、套餐與營業設定 | 餐點表單含照片上傳與選項群組編輯（群組名稱、選擇方式、選項與加價）；套餐表單顯示單點合計；設定頁含營業時間、接單開關、點數門檻 |
+| UI-07 | 餐點、套餐與營業設定 | 餐點表單含照片上傳與選項群組編輯（群組名稱、選擇方式、選項與加價）；套餐表單顯示單點合計；設定頁含營業時間、接單開關、點數門檻、時段容量上限 |
 | UI-08 | 銷售統計 | 今日／本月／全部切換；營業額、有效訂單數、客單價、點數折抵、各分類銷售排行、評價表 |
 | UI-09 | 手機版介面 | 顧客頁兩欄菜單與底部購物車列；後台表格改卡片、分頁列可滑動 |
 | UI-10 | 歷史報表 | 日期區間與快捷按鈕（近 7 天、近 30 天、本月、上月）；摘要數字、每日營業額長條、訂單明細表；右上角匯出 CSV |
 | UI-11 | 今日售完 | 後台餐點列「今日售完／恢復供應」按鈕與狀態標籤、套餐「含售完餐點」；顧客菜單卡片灰階並標示「今日售完」，對話框停用加入 |
+| UI-12 | 取餐時段容量 | 購物車取餐時間選單每個時間後面標示「剩 N 份」；額滿顯示「已額滿」、份數不夠放下整張訂單顯示「只剩 N 份」並停用；後台設定頁新增份數上限欄位與「今日各時段已訂份數」表 |
 
 ### 4.4 畫面截圖
 
@@ -363,6 +370,16 @@ sequenceDiagram
 
 <img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-11-boss-soldout.jpg" alt="後台今日售完">
 
+#### UI-12 取餐時段容量
+
+每 15 分鐘上限 3 份時，23:30–23:44 時段已訂 2 份顯示「剩 1 份」，23:45 起的時段已訂滿顯示「已額滿」且不能選；名額變動時頁面即時更新。
+
+<img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-12-customer-slots.jpg" alt="顧客購物車取餐時間顯示剩餘份數">
+
+後台設定頁填寫每 15 分鐘的份數上限，下方列出今日各時段已訂份數與額滿標示。
+
+<img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-12-boss-slot-capacity.jpg" alt="後台時段容量設定與今日各時段份數">
+
 ### 4.5 評價顯示
 
 餐點卡片顯示星級摘要，顧客詳情視窗顯示文字留言；老闆後台目前只顯示評價統計。
@@ -383,11 +400,11 @@ sequenceDiagram
 | orders | 會員關聯、餐點快照、備註、金額、狀態、歷程、每日取餐號碼唯一 |
 | ratings | 訂單／會員關聯、星等及文字，同訂單同品項不重複 |
 | sessions | 登入憑證、會員關聯及期限 |
-| settings | 營業時間、接單開關及點數門檻 |
+| settings | 營業時間、接單開關、點數門檻及取餐時段容量上限 |
 | system_state | 資料庫版本、初始化標記及編號計數 |
 | photos | 圖片二進位內容、格式、隨機名稱及建立時間 |
 
-選項、套餐內容及歷史訂單快照保留 JSONB，非所有內容均拆成獨立關聯表。歷史訂單不因現行菜單刪除而抹掉品項快照。資料庫已升級至 v3；schema.sql 是建表與升級定義，真正資料位於 Neon。
+選項、套餐內容及歷史訂單快照保留 JSONB，非所有內容均拆成獨立關聯表。歷史訂單不因現行菜單刪除而抹掉品項快照。資料庫已升級至 v4（v4 新增 settings.slot_capacity）；schema.sql 是建表與升級定義，真正資料位於 Neon。
 
 #### 5.1.1 現行實體資料庫關係
 
@@ -509,7 +526,7 @@ erDiagram
 - `ORDER_LINE` 複製下單當下的品名與含加價單價，之後老闆改價或刪除餐點，舊訂單不受影響。
 - 單點的選擇記在 `ORDER_LINE.choices`（群組名稱 → 選項陣列）；套餐記在 `parts`（每個內含品項一組 choices）。
 - `RATING.ref` 以「類型:編號」字串同時指向單點或套餐。
-- `settings` 為單一物件：營業時間、接單開關、點數門檻。
+- `settings` 為單一物件：營業時間、接單開關、點數門檻、取餐時段容量上限（slotCapacity，0 為不限制）。
 
 ### 5.2 檔案結構
 
@@ -543,7 +560,7 @@ breakfast-shop/
 ```json
 {
   "seq": { "user": 2, "menu": 6, "combo": 1, "order": 0, "rating": 0 },
-  "settings": { "open": "06:00", "close": "21:00", "accepting": true, "pointRate": 30 },
+  "settings": { "open": "06:00", "close": "21:00", "accepting": true, "pointRate": 30, "slotCapacity": 0 },
   "users": [],
   "menu": [],
   "combos": [],
@@ -677,6 +694,14 @@ CREATE TABLE IF NOT EXISTS photos (
   data BYTEA NOT NULL CHECK (octet_length(data) BETWEEN 1 AND 2097152),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- v4：取餐時段容量上限（每 15 分鐘最多幾份，0 表示不限制）；既有資料預設不限制。
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS slot_capacity INTEGER NOT NULL DEFAULT 0;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'settings_slot_capacity_range' AND conrelid = 'settings'::regclass) THEN
+    ALTER TABLE settings ADD CONSTRAINT settings_slot_capacity_range CHECK (slot_capacity BETWEEN 0 AND 200);
+  END IF;
+END $$;
 ```
 
 ## 6. 類別圖設計 (Class Diagram)
@@ -882,6 +907,7 @@ classDiagram
     +close
     +accepting
     +pointRate
+    +slotCapacity
   }
 
   IndexPage ..> Common : uses
@@ -958,7 +984,7 @@ classDiagram
 
 公開網址由 Render 的 `RENDER_EXTERNAL_URL` 自動取得，HTTPS cookie 設 Secure。自訂網域另設 `BASE_URL`。
 
-自動建表升級至 v3。既有老闆若仍用公開預設 `boss1234`，正式啟動時改用 `BOSS_PASSWORD` 並清除該帳號舊 session；既有自訂密碼不會被每次部署覆寫。公開環境停用 demo/demo1234，顧客自行註冊。
+自動建表升級至 v4。既有老闆若仍用公開預設 `boss1234`，正式啟動時改用 `BOSS_PASSWORD` 並清除該帳號舊 session；既有自訂密碼不會被每次部署覆寫。公開環境停用 demo/demo1234，顧客自行註冊。
 
 照片保存於 PostgreSQL `photos` 表，每張上限 2 MB，網址仍為 `/uploads/隨機檔名`，重新部署後可讀取。啟動時匯入本機 uploads/ 的舊照片並保留原檔；若本機有尚未匯入的照片，先在本機啟動新版完成匯入。圖片占用 Neon 配額，適合少量課程資料，日後大量圖片再考慮物件儲存。
 
@@ -1006,7 +1032,9 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
 | PostgreSQL 整合 | commit 2bd4de9；保留歷史報表、今日售完、再點一次、訂單備註 |
 | 照片保存與正式部署保護 | commit d3401aa |
 | 菜單擴充工具與 OAuth 設定說明 | commit 72f75d9；菜單擴充為 20 道單品、4 個套餐 |
-| 自動化整合測試 | `npm test` 13 項通過（1 個主測試＋12 個子測試），使用隔離的 PostgreSQL 測試 schema |
+| 自動化整合測試 | `npm test` 14 項通過（1 個主測試＋13 個子測試），使用隔離的 PostgreSQL 測試 schema |
+| 取餐時段容量（Iteration 3） | 設定上限與權限、額滿回 409、取消釋放名額、兩張訂單同時搶最後 1 份只有一張成功、重啟後設定保留、v3→v4 升級預設不限制 |
+| CI/CD（Iteration 3） | GitHub Actions 每次 PR 與 main 更新時以臨時 PostgreSQL 18 執行語法檢查與 `npm test`；main 通過後 Render 才自動部署 |
 | 測試內容 | 帳密與角色、菜單套餐設定、照片重啟保存、今日售完、提交後 SSE、訂單點數評價、同時折抵與退款、交易回滾、服務重啟、JSON 匯入、資料庫版本升級、正式環境登入保護 |
 
 ---
@@ -1116,3 +1144,14 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
   2. 先收集事件，交易成功後才發送。
 - 決策與理由(Decision and Rationale)：採用方案 2，以 pendingEvents 與 afterCommit 在交易成功後才發送通知或導向回應。
 - 後果(Consequences)：回滾時不發成功事件；提交後通知傳送失敗不會撤銷已提交訂單，使用者需可查詢訂單。多實例事件總線尚未實作。
+
+### 議題 11：取餐時段容量的計算方式（回應 FR-22）
+
+- 議題內容(Issue)：尖峰時段訂單太多做不完，需要限制每個時段的量；要決定時段長度、計算單位，以及同時下單時如何避免超賣。
+- 背景(Context)：取餐時間以 5 分鐘為單位選擇；老闆只能靠拒單或暫停接單控制產能，顧客送出後才被拒絕體驗不佳。
+- 考量方案(Alternatives)：
+  1. 以「訂單張數」計算，每 5 分鐘一個時段。
+  2. 以「餐點份數」計算，每 15 分鐘一個時段，前端顯示剩餘份數、伺服器在交易鎖內再檢查。
+  3. 為每道餐點各自設定製作時間，模擬廚房排程。
+- 決策與理由(Decision and Rationale)：採用方案 2。份數比張數更接近實際製作量；15 分鐘時段讓老闆容易估計，也不會因 5 分鐘太細而讓顧客找不到時段。方案 3 需要逐項估時，超出本迭代範圍。檢查沿用既有的 `pg_advisory_xact_lock` 交易鎖，同時下單時依序計算，不會超過上限。
+- 後果(Consequences)：套餐 1 個算 1 份，未反映套餐內的實際品項數；預設 0 表示不限制，既有資料與行為不變。剩餘份數由伺服器每次即時計算，不另存欄位，避免與訂單狀態不同步。

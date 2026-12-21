@@ -1,6 +1,6 @@
 # 北寧路早餐店系統（PostgreSQL 版）
 
-需要 **Node.js 24 以上**。資料與上傳照片存於 PostgreSQL（支援 Neon），使用 `pg` 連線套件。本版整合資料庫並保留歷史報表、今日售完、再點一次與訂單備註。免費公開展示部署見 [DEPLOYMENT.md](DEPLOYMENT.md)。
+需要 **Node.js 24 以上**。資料與上傳照片存於 PostgreSQL（支援 Neon），使用 `pg` 連線套件。本版整合資料庫並保留歷史報表、今日售完、再點一次與訂單備註；Iteration 3 新增取餐時段容量上限。免費公開展示部署見 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
 ## 執行（Windows PowerShell）
 
@@ -20,7 +20,7 @@ npm start
 
 - 首次啟動在 PostgreSQL 建立獨立的 `breakfast_shop` schema：有本機 `data.json` 就匯入並保留原檔，沒有才建立示範資料。已初始化不重複匯入，刪除 JSON 不會清空資料庫。
 - `.env` 僅供本機使用，不提交 GitHub。組員可從範本建立自己的設定；部署時在主機設定環境變數。請勿將含密碼的網址貼入原始碼、HackMD 或 commit。
-- v1 PostgreSQL 會自動升級至 v2，新增售完日期及訂單備註欄位，保留舊帳號、點數與訂單。詳見 [DATABASE.md](DATABASE.md)。
+- 舊版 PostgreSQL 會自動升級：v2 新增售完日期及訂單備註欄位，v4 新增時段容量欄位（預設 0＝不限制），保留舊帳號、點數與訂單。詳見 [DATABASE.md](DATABASE.md)。
 - 換埠號：`$env:PORT="3001"; node server.js`
 - 改老闆密碼（第一次啟動前設定）：`$env:BOSS_PASSWORD="你的密碼"; node server.js`
 - 為了方便測試，預設營業時間是 06:00–21:00，可以在後台「設定」改成實際時間。
@@ -45,6 +45,7 @@ npm start
 | 故事 US-15　歷史訂單與營收報表 | 自訂日期區間（最多 366 天）查詢訂單、每日營業額、匯出 CSV | 後台 → 歷史報表 |
 | 故事 US-16　今日售完 | 餐點可標記「今日售完」，隔天自動恢復；含售完餐點的套餐一併停售，下單時伺服器也會擋 | 後台 → 餐點 |
 | 故事 US-17　再點一次 | 我的訂單每筆可一鍵把同樣的餐點與選項加回購物車；下架或售完的略過，選項已變更的改用預設並提醒 | 我的訂單 → 再點一次 |
+| 故事 US-22　取餐時段容量上限（Iteration 3） | 老闆設定每 15 分鐘最多幾份（0 = 不限制）；顧客選取餐時間時看得到各時段剩餘份數，額滿不能選；伺服器下單時在交易鎖內再檢查，同時下單也不會超賣；拒絕、取消會釋放名額 | 後台 → 設定、購物車 |
 | 故事 US-18　訂單備註 | 購物車可填寫訂單備註（選填，50 字內），確認視窗、我的訂單、老闆訂單卡、歷史報表與 CSV 都會顯示 | 購物車、後台 → 訂單 |
 | 進階 5　第三方登入 | GitHub、Google OAuth 2.0（需要設定，見下方） | 登入對話框 |
 | 故事：會員點數（陳科宇） | 每 30 元 1 點（後台可改），取餐後入帳。點數可折抵，1 點 = 1 元。取消訂單會退回用掉的點數，並扣回這筆訂單得到的點數 | 購物車、我的訂單 |
@@ -120,7 +121,7 @@ node server.js
 |---|---|---|---|
 | POST | /api/register, /api/login, /api/logout | — | 帳號 |
 | GET | /api/me | — | 目前登入者 |
-| GET | /api/menu | — | 菜單、套餐、營業狀態、評分摘要、本月熱門 |
+| GET | /api/menu | — | 菜單、套餐、營業狀態（含今日各時段已訂份數）、評分摘要、本月熱門 |
 | GET | /api/ratings/:ref | — | 某餐點的評論（ref 例如 `item:4`） |
 | POST | /api/orders | 顧客 | 下單 `{items:[{type:'item',ref,qty,choices:{冰塊:['少冰']}} 或 {type:'combo',ref,qty,parts:[{...},{...}]}], pickupTime, usePoints}` |
 | GET | /api/my/orders | 顧客 | 我的訂單 |
@@ -131,7 +132,7 @@ node server.js
 | POST | /api/boss/orders/:id/accept, /reject, /status, /cancel | 老闆 | 接單、拒絕、製作完成或已取餐、取消 |
 | GET/POST/PUT/DELETE | /api/boss/menu, /api/boss/combos | 老闆 | 餐點與套餐管理 |
 | POST | /api/boss/upload | 老闆 | 上傳照片 |
-| GET/PUT | /api/boss/settings | 老闆 | 營業時間、接單開關、點數門檻 |
+| GET/PUT | /api/boss/settings | 老闆 | 營業時間、接單開關、點數門檻、時段容量上限（slotCapacity） |
 | GET | /api/boss/stats?range=today\|month\|all | 老闆 | 銷售統計 |
 | GET | /api/boss/history?from=YYYY-MM-DD&to=YYYY-MM-DD | 老闆 | 歷史訂單與營收報表（區間最多 366 天，明細最多 500 筆） |
 | POST | /api/boss/menu/:id/soldout | 老闆 | 標記或取消今日售完 `{soldOut: true/false}` |
