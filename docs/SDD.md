@@ -15,7 +15,7 @@
 | 0.2 | Iteration 2 功能與實作說明 | 2026/10/27 |
 | 0.3 | Iteration 2：新增歷史訂單與營收報表（FR-15）、今日售完（FR-16）、再點一次（FR-17）、訂單備註（FR-18）的介面、畫面、資料與類別設計 | 2026/11/15 |
 | 0.4 | 第 1 節更新 Render＋Neon、第 2／3 節補交易與提交後推播、第 5 節實體資料表及照片、第 6 節 Storage 類別、第 7 節部署及第 8 節新設計決策；保留既有介面、截圖與流程；新增項目統一歸入 Iteration 2 | 2026/11/17 |
-| 0.5 | Iteration 3：第 1 節改為 C4 Level 1 系統情境圖與 Level 2 容器圖；新增取餐時段容量上限（FR-22）的介面、流程、畫面（UI-12）、資料（schema v4）、類別與設計議題 11；更新測試紀錄與 CI/CD | 2026/12/21 |
+| 0.5 | Iteration 3：第 1 節改為 C4 Level 1 系統情境圖與 Level 2 容器圖；新增取餐時段容量上限與額滿自動順延（FR-22）的介面、流程、畫面（UI-12）、資料（schema v4）、類別與設計議題 11；更新測試紀錄與 CI/CD | 2026/12/21 |
 
 ---
 
@@ -87,7 +87,7 @@
 
 | 介面名稱 | 介面提供者 | 介面使用者 | 連結方式 | 輸入資料 | 輸出資料 | 介面描述 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 送出訂單 | 訂單模組 | 顧客頁 `review()` | POST /api/orders | items[type, ref, qty, choices 或 parts]、pickupTime、usePoints、remark（選填，50 字內） | 訂單（狀態：待接單、number 為 null） | 伺服器依選項群組重新計價，檢查營業時間、取餐時間、數量 1–20、點數與時段容量；成功回 201，時段額滿回 409 |
+| 送出訂單 | 訂單模組 | 顧客頁 `review()` | POST /api/orders | items[type, ref, qty, choices 或 parts]、pickupTime、usePoints、remark（選填，50 字內）、requestedTime（選填，額滿順延時原本選的時間，需早於 pickupTime） | 訂單（狀態：待接單、number 為 null；順延時含 requestedTime） | 伺服器依選項群組重新計價，檢查營業時間、取餐時間、數量 1–20、點數與時段容量；成功回 201，時段額滿回 409 並附最近可取餐時間 |
 | 我的訂單 | 訂單模組 | 顧客頁 `loadOrders()` | GET /api/my/orders | — | 最近 50 筆訂單 | 「我的訂單」進度條 |
 | 顧客取消 | 訂單模組 | 顧客頁 `cancelOrder()` | POST /api/orders/:id/cancel | 訂單 id | 訂單 | 僅限待接單，退回使用的點數 |
 | 評價 | 統計與評價模組 | 顧客頁 `openRate()` | POST /api/orders/:id/rate | ratings[ref, stars 0–5, comment 200 字內] | 訂單（rated 為 true） | 製作完成或已取餐後可評價，每筆訂單一次 |
@@ -152,7 +152,7 @@ flowchart TD
   F -- "是" --> B
   F -- "否" --> G{"已登入？"}
   G -- "否" --> H["登入、註冊或第三方登入"] --> I
-  G -- "是" --> I["選擇取餐時間（額滿時段不能選）<br/>輸入折抵點數"]
+  G -- "是" --> I["選擇取餐時間（額滿時段自動順延<br/>到最近有名額的時間）<br/>輸入折抵點數"]
   I --> J["確認視窗核對明細"]
   J --> K["送出訂單"]
   K --> L{"伺服器檢查<br/>營業時間、取餐時間、選項、數量、點數、時段容量"}
@@ -295,7 +295,7 @@ sequenceDiagram
 | UI-09 | 手機版介面 | 顧客頁兩欄菜單與底部購物車列；後台表格改卡片、分頁列可滑動 |
 | UI-10 | 歷史報表 | 日期區間與快捷按鈕（近 7 天、近 30 天、本月、上月）；摘要數字、每日營業額長條、訂單明細表；右上角匯出 CSV |
 | UI-11 | 今日售完 | 後台餐點列「今日售完／恢復供應」按鈕與狀態標籤、套餐「含售完餐點」；顧客菜單卡片灰階並標示「今日售完」，對話框停用加入 |
-| UI-12 | 取餐時段容量 | 購物車取餐時間選單每個時間後面標示「剩 N 份」；額滿顯示「已額滿」、份數不夠放下整張訂單顯示「只剩 N 份」並停用；後台設定頁新增份數上限欄位與「今日各時段已訂份數」表 |
+| UI-12 | 取餐時段容量 | 購物車取餐時間選單每個時間後面標示「剩 N 份」；額滿或份數不夠時顯示「08:15→08:30（額滿順延 15 分）」，確認視窗以紅字告知順延後時間；打烊前都放不下的時間停用；訂單卡片標示「原選 HH:MM，尖峰順延」；後台設定頁新增份數上限欄位與「今日各時段已訂份數」表 |
 
 ### 4.4 畫面截圖
 
@@ -372,7 +372,11 @@ sequenceDiagram
 
 #### UI-12 取餐時段容量
 
-每 15 分鐘上限 3 份時，23:30–23:44 時段已訂 2 份顯示「剩 1 份」，23:45 起的時段已訂滿顯示「已額滿」且不能選；名額變動時頁面即時更新。
+每 15 分鐘上限 3 份時，23:30–23:44 時段已訂 2 份顯示「剩 1 份」，23:45 起的時段已訂滿顯示「已額滿」；名額變動時頁面即時更新。（此截圖為順延功能加入前的畫面，順延畫面見下圖。）
+
+額滿時段改為自動順延：選 08:15 時確認視窗告知取餐時間順延至 08:45、多等 30 分鐘，確認送出即同意。
+
+<img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-12-customer-shift.jpg" alt="額滿時段自動順延的確認視窗">
 
 <img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-12-customer-slots.jpg" alt="顧客購物車取餐時間顯示剩餘份數">
 
@@ -404,7 +408,7 @@ sequenceDiagram
 | system_state | 資料庫版本、初始化標記及編號計數 |
 | photos | 圖片二進位內容、格式、隨機名稱及建立時間 |
 
-選項、套餐內容及歷史訂單快照保留 JSONB，非所有內容均拆成獨立關聯表。歷史訂單不因現行菜單刪除而抹掉品項快照。資料庫已升級至 v4（v4 新增 settings.slot_capacity）；schema.sql 是建表與升級定義，真正資料位於 Neon。
+選項、套餐內容及歷史訂單快照保留 JSONB，非所有內容均拆成獨立關聯表。歷史訂單不因現行菜單刪除而抹掉品項快照。資料庫已升級至 v4（v4 新增 settings.slot_capacity 與 orders.requested_time）；schema.sql 是建表與升級定義，真正資料位於 Neon。
 
 #### 5.1.1 現行實體資料庫關係
 
@@ -496,6 +500,7 @@ erDiagram
     string status
     string number "A01"
     string remark "訂單備註 50 字內"
+    string requested_time "額滿順延前的原選時間，可為空"
     string rejectReason
     string cancelReason
     bool rated
@@ -696,6 +701,8 @@ CREATE TABLE IF NOT EXISTS photos (
 );
 
 -- v4：取餐時段容量上限（每 15 分鐘最多幾份，0 表示不限制）；既有資料預設不限制。
+-- 額滿時段的訂單順延取餐時，requested_time 記錄顧客原本選的時間。
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS requested_time TEXT CHECK (requested_time IS NULL OR requested_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$');
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS slot_capacity INTEGER NOT NULL DEFAULT 0;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'settings_slot_capacity_range' AND conrelid = 'settings'::regclass) THEN
@@ -1033,7 +1040,7 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
 | 照片保存與正式部署保護 | commit d3401aa |
 | 菜單擴充工具與 OAuth 設定說明 | commit 72f75d9；菜單擴充為 20 道單品、4 個套餐 |
 | 自動化整合測試 | `npm test` 14 項通過（1 個主測試＋13 個子測試），使用隔離的 PostgreSQL 測試 schema |
-| 取餐時段容量（Iteration 3） | 設定上限與權限、額滿回 409、取消釋放名額、兩張訂單同時搶最後 1 份只有一張成功、重啟後設定保留、v3→v4 升級預設不限制 |
+| 取餐時段容量（Iteration 3） | 設定上限與權限、額滿回 409 並告知最近可取餐時間、順延訂單保留原選時間且重啟後仍在、原選時間不合法回 400、取消釋放名額、兩張訂單同時搶最後 1 份只有一張成功、重啟後設定保留、v3→v4 升級預設不限制 |
 | CI/CD（Iteration 3） | GitHub Actions 每次 PR 與 main 更新時以臨時 PostgreSQL 18 執行語法檢查與 `npm test`；main 通過後 Render 才自動部署 |
 | 測試內容 | 帳密與角色、菜單套餐設定、照片重啟保存、今日售完、提交後 SSE、訂單點數評價、同時折抵與退款、交易回滾、服務重啟、JSON 匯入、資料庫版本升級、正式環境登入保護 |
 
@@ -1155,3 +1162,4 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
   3. 為每道餐點各自設定製作時間，模擬廚房排程。
 - 決策與理由(Decision and Rationale)：採用方案 2。份數比張數更接近實際製作量；15 分鐘時段讓老闆容易估計，也不會因 5 分鐘太細而讓顧客找不到時段。方案 3 需要逐項估時，超出本迭代範圍。檢查沿用既有的 `pg_advisory_xact_lock` 交易鎖，同時下單時依序計算，不會超過上限。
 - 後果(Consequences)：套餐 1 個算 1 份，未反映套餐內的實際品項數；預設 0 表示不限制，既有資料與行為不變。剩餘份數由伺服器每次即時計算，不另存欄位，避免與訂單狀態不同步。
+- 補充決策（額滿處理）：額滿時不直接擋下，而是自動順延到最近有名額的時間，並在確認視窗告知顧客、經同意才送出；伺服器不自行改時間，而是回 409 告知最近時間，避免顧客不知情就被改時間。訂單以 `requested_time` 欄位保存原選時間，老闆也看得到是尖峰順延的單。

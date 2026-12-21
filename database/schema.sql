@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS photos (
 );
 
 -- v4：取餐時段容量上限（每 15 分鐘最多幾份，0 表示不限制）；既有資料預設不限制。
+-- 額滿時段的訂單順延取餐時，requested_time 記錄顧客原本選的時間。
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS requested_time TEXT CHECK (requested_time IS NULL OR requested_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$');
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS slot_capacity INTEGER NOT NULL DEFAULT 0;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'settings_slot_capacity_range' AND conrelid = 'settings'::regclass) THEN

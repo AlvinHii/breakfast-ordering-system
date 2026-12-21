@@ -25,6 +25,7 @@ const tables = {
     ['pickup_time', 'pickupTime'], ['order_date', 'date'], ['status', 'status'], ['number', 'number'],
     ['reject_reason', 'rejectReason'], ['cancel_reason', 'cancelReason', 'optional'], ['rated', 'rated'],
     ['created_at', 'createdAt'], ['history', 'history', 'json'], ['remark', 'remark'],
+    ['requested_time', 'requestedTime', 'optional'],
   ],
   ratings: [
     ['id', 'id'], ['order_id', 'orderId'], ['user_id', 'userId'], ['ref', 'ref'],

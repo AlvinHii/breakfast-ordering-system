@@ -208,21 +208,34 @@ function addFromDialog() {
 // ─────────── 購物車 ───────────
 const subtotal = () => cart.reduce((s, c) => s + lineCalc(c).unit * c.qty, 0);
 const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-// 可選的取餐時間。老闆有設定時段容量時，算出每個時間所在時段還剩幾份；份數不夠放下這張訂單就不能選
+// 可選的取餐時間。老闆有設定時段容量時，算出每個時間所在時段還剩幾份；
+// 份數不夠放下這張訂單時，自動順延到最近有名額的時間（shift），送出前在確認視窗告訴顧客
+let lastSlots = [];
 function pickupSlots() {
   const s = data.shop;
-  if (!s.canOrder) return [];
+  if (!s.canOrder) return (lastSlots = []);
   const [eh, em] = s.earliestPickup.split(':').map(Number), [ch, cm] = s.close.split(':').map(Number);
-  const need = cart.reduce((n, c) => n + c.qty, 0);
+  const need = Math.max(1, cart.reduce((n, c) => n + c.qty, 0));
+  const leftAt = (m) => Math.max(0, s.slotCapacity - (s.slotLoad[hhmm(Math.floor(m / s.slotMinutes) * s.slotMinutes)] || 0));
   const out = [];
   for (let m = eh * 60 + em; m <= ch * 60 + cm; m += 5) {
-    if (!s.slotCapacity) { out.push({ time: hhmm(m), left: null, full: false }); continue; }
-    const left = Math.max(0, s.slotCapacity - (s.slotLoad[hhmm(Math.floor(m / s.slotMinutes) * s.slotMinutes)] || 0));
-    out.push({ time: hhmm(m), left, full: left === 0 || left < need });
+    if (!s.slotCapacity) { out.push({ time: hhmm(m), left: null }); continue; }
+    const left = leftAt(m);
+    if (left >= need) { out.push({ time: hhmm(m), left }); continue; }
+    let to = m;
+    while (to <= ch * 60 + cm && leftAt(to) < need) to += 5;
+    out.push(to <= ch * 60 + cm ? { time: hhmm(m), left, shift: hhmm(to), wait: to - m } : { time: hhmm(m), left, none: true });
   }
-  return out;
+  return (lastSlots = out);
 }
-function slotLabel(x) { return x.left === null ? x.time : `${x.time}（${x.full ? (x.left ? `只剩 ${x.left} 份` : '已額滿') : `剩 ${x.left} 份`}）`; }
+function slotLabel(x) {
+  if (x.left === null) return x.time;
+  if (x.none) return `${x.time}（今日已無名額）`;
+  if (x.shift) return `${x.time}→${x.shift}（額滿順延 ${x.wait} 分）`;
+  return `${x.time}（剩 ${x.left} 份）`;
+}
+// 實際送出的取餐時間：額滿時改用順延後的時間
+const pickChoice = () => lastSlots.find((x) => x.time === $('#pickSel')?.value) || {};
 function renderCart() {
   // 下架的品項自動移除；今日售完的品項也移除並提示顧客
   const gone = cart.filter((c) => lineInfo(c) && lineInfo(c).soldOut).map((c) => lineInfo(c).name);
@@ -230,7 +243,7 @@ function renderCart() {
   if (gone.length) toast(`「${[...new Set(gone)].join('、')}」今日已售完，已從訂單移除`, 'bad');
   const sub = subtotal();
   const slots = pickupSlots();
-  const open = slots.filter((x) => !x.full);
+  const open = slots.filter((x) => !x.none);
   const prevPick = open.some((x) => x.time === $('#pickSel')?.value) ? $('#pickSel').value : (open[0] || {}).time;
   const maxPts = me && me.role === 'customer' ? Math.min(me.points, sub) : 0;
   const prevPts = Math.min(Number($('#ptsIn')?.value || 0), maxPts);
@@ -243,8 +256,8 @@ function renderCart() {
       <div class="qty"><button class="ghost" onclick="chg(${i},-1)">−</button>${c.qty}<button class="ghost" onclick="chg(${i},1)">＋</button></div></div>`; }).join('')
     : '<p class="muted">點選餐點加入訂單</p>'}
     <label>預定取餐時間</label>
-    ${open.length ? `<select id="pickSel">${slots.map((x) => `<option value="${x.time}" ${x.full ? 'disabled' : ''} ${x.time === prevPick ? 'selected' : ''}>${slotLabel(x)}</option>`).join('')}</select>
-    ${data.shop.slotCapacity ? `<div class="muted">每 ${data.shop.slotMinutes} 分鐘最多 ${data.shop.slotCapacity} 份（套餐 1 個算 1 份），額滿的時段不能選</div>` : ''}`
+    ${open.length ? `<select id="pickSel">${slots.map((x) => `<option value="${x.time}" ${x.none ? 'disabled' : ''} ${x.time === prevPick ? 'selected' : ''}>${slotLabel(x)}</option>`).join('')}</select>
+    ${data.shop.slotCapacity ? `<div class="muted">每 ${data.shop.slotMinutes} 分鐘最多 ${data.shop.slotCapacity} 份（套餐 1 個算 1 份）；額滿的時段會自動順延到最近有名額的時間</div>` : ''}`
     : `<div class="muted">${esc(slots.length ? '今天剩下的取餐時段都已額滿，請減少份數或改天再來' : data.shop.reason)}</div>`}
     ${maxPts > 0 ? `<label>使用點數折抵（1 點 = 1 元，可用 ${maxPts} 點）</label><input id="ptsIn" type="number" min="0" max="${maxPts}" value="${prevPts}" oninput="renderTotals()">` : ''}
     ${cart.length ? `<label for="remarkIn">訂單備註（選填）</label>
@@ -278,7 +291,9 @@ function review() {
   $('#confirmBody').innerHTML = cart.map((c) => { const x = lineCalc(c); return `<div class="line"><span>${esc(x.name)} x ${c.qty}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}</span><span>${money(x.unit * c.qty)}</span></div>`; }).join('')
     + (used ? `<div class="line"><span>點數折抵</span><span>−${money(used)}</span></div>` : '')
     + `<div class="total"><span>合計</span><span>${money(sub - used)}</span></div>`
-    + `<p>預定取餐時間：<b>${esc($('#pickSel').value)}</b></p>`
+    + (pickChoice().shift
+      ? `<p>預定取餐時間：<b>${esc(pickChoice().shift)}</b></p><p class="err">你選的 ${esc(pickChoice().time)} 時段已滿，取餐時間順延至 ${esc(pickChoice().shift)}（多等 ${pickChoice().wait} 分鐘）。確認送出即表示同意。</p>`
+      : `<p>預定取餐時間：<b>${esc($('#pickSel').value)}</b></p>`)
     + (remark.trim() ? `<p>訂單備註：${esc(remark.trim())}</p>` : '')
     + `<p class="muted">送出後需等待店家接單，接單後會產生取餐號碼並通知你。</p>`;
   $('#dlgConfirm').showModal();
@@ -288,7 +303,7 @@ $('#cOk').onclick = async () => {
   $('#cOk').disabled = true;
   askNotifyPermission();
   try {
-    await api('/api/orders', { method: 'POST', body: { items: cart.map(({ type, ref, choices, parts, qty }) => ({ type, ref, choices, parts, qty })), pickupTime: $('#pickSel').value, usePoints: usedPoints(), remark: remark.trim() } });
+    await api('/api/orders', { method: 'POST', body: { items: cart.map(({ type, ref, choices, parts, qty }) => ({ type, ref, choices, parts, qty })), pickupTime: pickChoice().shift || $('#pickSel').value, requestedTime: pickChoice().shift ? pickChoice().time : undefined, usePoints: usedPoints(), remark: remark.trim() } });
     cart = []; remark = '';
     $('#dlgConfirm').close();
     toast('訂購成功！等待店家接單', 'ok');
@@ -317,7 +332,7 @@ function renderOrders() {
     <div class="order" id="o${o.id}">
       <div class="spread">
         <div>${o.number ? `<div class="muted">取餐號碼</div><div class="num">${esc(o.number)}</div>` : `<div class="muted">訂單 #${o.id}</div>`}</div>
-        <div style="text-align:right">${statusTag(o.status)}<div class="muted">${esc(o.date)} 取餐 ${esc(o.pickupTime)}</div></div>
+        <div style="text-align:right">${statusTag(o.status)}<div class="muted">${esc(o.date)} 取餐 ${esc(o.pickupTime)}</div>${o.requestedTime ? `<div class="muted">原選 ${esc(o.requestedTime)}，尖峰順延</div>` : ''}</div>
       </div>
       ${progress(o.status)}
       <div style="margin-top:8px">${o.items.map(lineText).join('<br>')}</div>

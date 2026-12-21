@@ -213,6 +213,7 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     await imported.pool.query(`ALTER TABLE "${importedSchema}".menu DROP COLUMN sold_out_date`);
     await imported.pool.query(`ALTER TABLE "${importedSchema}".orders DROP COLUMN remark`);
     await imported.pool.query(`ALTER TABLE "${importedSchema}".settings DROP COLUMN slot_capacity`);
+    await imported.pool.query(`ALTER TABLE "${importedSchema}".orders DROP COLUMN requested_time`);
     await imported.pool.query(`UPDATE "${importedSchema}".system_state SET value='1'::jsonb WHERE key='schema_version'`);
     const upgraded = await start(importedSchema);
     assert.equal((await api('/api/me', { instance: upgraded, cookie: customer })).value.points, 2);
@@ -258,7 +259,7 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.equal(shop.slotLoad['09:00'], 3);
     const portions = (qty, pickupTime) => ({ ...orderBody, pickupTime, items: [{ ...orderBody.items[0], qty }] });
     const full = await api('/api/orders', { cookie: customer, body: portions(2, '09:10'), status: 409 });
-    assert.match(full.value.error, /09:00–09:14 的取餐時段已滿（剩 1 份/);
+    assert.match(full.value.error, /09:00–09:14 的取餐時段已滿（剩 1 份.*最近可取餐時間為 09:15/);
     const last = (await api('/api/orders', { cookie: customer, body: portions(1, '09:05'), status: 201 })).value;
     assert.equal((await api('/api/menu')).value.shop.slotLoad['09:00'], 4);
     await api('/api/orders', { cookie: customer, body: portions(2, '09:15'), status: 201 });
@@ -277,5 +278,18 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.equal((await api('/api/menu')).value.shop.slotLoad['09:00'], 4);
     const stored = await storage.pool.query(`SELECT slot_capacity FROM "${schema}".settings`);
     assert.equal(stored.rows[0].slot_capacity, 4);
+  });
+  await t.test('full slots shift the pickup time with the customer recorded original choice', async () => {
+    // 09:00 時段已滿：顧客原選 09:10，前端順延到 09:15 後送出，訂單保留原選時間。
+    await api('/api/orders', { cookie: customer, body: { ...orderBody, items: [{ ...orderBody.items[0], qty: 1 }], pickupTime: '09:10' }, status: 409 });
+    const shifted = (await api('/api/orders', { cookie: customer, body: { ...orderBody, items: [{ ...orderBody.items[0], qty: 1 }], pickupTime: '09:15', requestedTime: '09:10' }, status: 201 })).value;
+    assert.equal(shifted.pickupTime, '09:15');
+    assert.equal(shifted.requestedTime, '09:10');
+    await api('/api/orders', { cookie: customer, body: { ...orderBody, items: [{ ...orderBody.items[0], qty: 1 }], pickupTime: '09:20', requestedTime: '09:25' }, status: 400 });
+    await stop(app);
+    app = await start();
+    const mine = (await api('/api/my/orders', { cookie: customer })).value;
+    assert.equal(mine.find(order => order.id === shifted.id).requestedTime, '09:10');
+    assert.equal(mine.filter(order => order.requestedTime).length, 1);
   });
 });

@@ -280,6 +280,13 @@ function slotLoad(date) {
   }
   return load;
 }
+// 從 fromMin 起找最近一個放得下 want 份的取餐時間（5 分鐘為單位，不晚於打烊）；找不到回傳 null
+function nextOpenTime(load, fromMin, want, closeMin, cap) {
+  for (let m = fromMin; m <= closeMin; m += 5) {
+    if ((load[toHHMM(slotStart(m))] || 0) + want <= cap) return m;
+  }
+  return null;
+}
 // 有設定容量時，訂單增減會改變各時段剩餘份數，通知所有頁面重新讀取
 function emitSlots() { if (db.settings.slotCapacity) emitMenu(); }
 
@@ -463,13 +470,23 @@ route('POST', '/api/orders', (c) => {
   if (pmin < st.now + MIN_LEAD) fail(400, `取餐時間至少需間隔${MIN_LEAD}分鐘`);
   if (pmin > toMin(st.close)) fail(400, `取餐時間需在今日營業時間內（${st.open}–${st.close}）`);
 
-  // 時段容量上限：同一個 15 分鐘時段的份數加上這張訂單不能超過老闆設定的上限
+  // 時段容量上限：同一個 15 分鐘時段的份數加上這張訂單不能超過老闆設定的上限。
+  // 顧客選的時段額滿時，前端會先順延到最近有名額的時間並經顧客確認，requestedTime 為原本選的時間。
+  let requestedTime;
+  if (c.body.requestedTime !== undefined && c.body.requestedTime !== null && c.body.requestedTime !== '') {
+    const rmin = toMin(c.body.requestedTime);
+    if (rmin === null || rmin >= pmin) fail(400, '原選取餐時間不正確');
+    requestedTime = toHHMM(rmin);
+  }
   if (st.slotCapacity) {
+    const load = slotLoad(st.date);
     const start = slotStart(pmin);
-    const used = slotLoad(st.date)[toHHMM(start)] || 0;
+    const used = load[toHHMM(start)] || 0;
     const want = orderPortions(lines);
     if (used + want > st.slotCapacity) {
-      fail(409, `${toHHMM(start)}–${toHHMM(start + SLOT_MIN - 1)} 的取餐時段已滿（剩 ${Math.max(0, st.slotCapacity - used)} 份，這張訂單共 ${want} 份），請改選其他時間`);
+      const next = nextOpenTime(load, pmin, want, toMin(st.close), st.slotCapacity);
+      fail(409, `${toHHMM(start)}–${toHHMM(start + SLOT_MIN - 1)} 的取餐時段已滿（剩 ${Math.max(0, st.slotCapacity - used)} 份，這張訂單共 ${want} 份），`
+        + (next === null ? '今天已經沒有放得下的時段' : `最近可取餐時間為 ${toHHMM(next)}，請重新確認`));
     }
   }
 
@@ -485,6 +502,7 @@ route('POST', '/api/orders', (c) => {
     subtotal, pointsUsed: usePoints, total: subtotal - usePoints, pointsEarned: 0,
     pickupTime: toHHMM(pmin), date: st.date, status: S.PENDING, number: null,
     rejectReason: '', rated: false, createdAt: now, history: [{ status: S.PENDING, at: now }],
+    ...(requestedTime ? { requestedTime } : {}),
   };
   db.orders.push(o);
   save();
