@@ -160,6 +160,7 @@ function load() {
   }
   if (!db.sessions) db.sessions = {};
   if (!Number.isInteger(db.settings.slotCapacity)) db.settings.slotCapacity = 0;   // 舊資料沒有時段容量，預設不限制
+  for (const o of db.orders) if (!o.source) o.source = 'online';                   // 舊訂單都是線上訂單
   if (PRODUCTION) {
     // 僅替換已知公開預設密碼，既有自訂密碼不在每次部署時重設。
     for (const user of db.users.filter(user => user.role === 'boss' && checkPassword(user, 'boss1234'))) {
@@ -433,14 +434,12 @@ route('GET', '/api/ratings/:ref', (c) => {
   }));
 });
 
-// 顧客：下單、查詢、取消、評價
-route('POST', '/api/orders', (c) => {
-  const st = shopState();
-  if (!st.canOrder) fail(400, st.reason);
-  const items = Array.isArray(c.body.items) ? c.body.items : [];
+// 檢查送來的品項並以伺服器的菜單重新計價（線上下單與櫃檯 POS 共用）
+function buildLines(raw, st) {
+  const items = Array.isArray(raw) ? raw : [];
   if (!items.length) fail(400, '訂單沒有餐點');
   if (items.length > 50) fail(400, '品項太多');
-  const lines = items.map((it) => {
+  return items.map((it) => {
     const qty = int(it.qty, 1, 20, '數量');
     if (it.type === 'combo') {
       const cb = db.combos.find((x) => x.id === Number(it.ref) && x.available) || fail(400, '套餐不存在或已下架');
@@ -461,6 +460,13 @@ route('POST', '/api/orders', (c) => {
     const r = resolveChoices(m, it.choices);
     return { type: 'item', ref: m.id, name: m.name, price: m.price + r.extra, qty, note: r.note, choices: r.choices };
   });
+}
+
+// 顧客：下單、查詢、取消、評價
+route('POST', '/api/orders', (c) => {
+  const st = shopState();
+  if (!st.canOrder) fail(400, st.reason);
+  const lines = buildLines(c.body.items, st);
 
   // 訂單備註（選填）：換行改成空白，最多 50 字
   const remark = str(String(c.body.remark ?? '').replace(/\s+/g, ' '), 50, '備註', { required: false });
@@ -498,7 +504,7 @@ route('POST', '/api/orders', (c) => {
 
   const now = new Date().toISOString();
   const o = {
-    id: nextId('order'), userId: c.user.id, customerName: c.user.name, items: lines, remark,
+    id: nextId('order'), source: 'online', userId: c.user.id, customerName: c.user.name, items: lines, remark,
     subtotal, pointsUsed: usePoints, total: subtotal - usePoints, pointsEarned: 0,
     pickupTime: toHHMM(pmin), date: st.date, status: S.PENDING, number: null,
     rejectReason: '', rated: false, createdAt: now, history: [{ status: S.PENDING, at: now }],
@@ -559,6 +565,40 @@ route('GET', '/api/events', (c) => {
   return undefined;   // 保持連線
 }, 'user');
 
+// 取餐號碼每天重編，線上與現場共用同一組號碼
+const nextNumber = (date) => 'A' + String(db.orders.filter((x) => x.date === date && x.number).length + 1).padStart(2, '0');
+
+// 櫃檯 POS：店員幫現場顧客點餐，收款後直接成立（已接單、立即產生號碼），不需選取餐時間
+const POS_PAY = ['現金', '行動支付'], POS_DINING = ['內用', '外帶'];
+route('POST', '/api/pos/orders', (c) => {
+  const st = shopState();
+  if (st.now < toMin(st.open)) fail(400, `尚未營業，${st.open} 開始`);
+  if (st.now > toMin(st.close)) fail(400, `今日已打烊（營業至 ${st.close}）`);
+  const lines = buildLines(c.body.items, st);
+  const remark = str(String(c.body.remark ?? '').replace(/\s+/g, ' '), 50, '備註', { required: false });
+  const dining = POS_DINING.includes(c.body.dining) ? c.body.dining : fail(400, '請選擇內用或外帶');
+  const payMethod = POS_PAY.includes(c.body.payMethod) ? c.body.payMethod : fail(400, '請選擇付款方式');
+  const total = lines.reduce((s, l) => s + l.price * l.qty, 0);
+  let cashReceived;
+  if (payMethod === '現金') {
+    cashReceived = int(c.body.cashReceived, 0, 100000, '收款金額');
+    if (cashReceived < total) fail(400, `收款金額不足，還差 ${total - cashReceived} 元`);
+  }
+  const now = new Date().toISOString();
+  const o = {
+    id: nextId('order'), source: 'pos', userId: c.user.id, customerName: `現場${dining}`, items: lines, remark,
+    subtotal: total, pointsUsed: 0, total, pointsEarned: 0,
+    pickupTime: toHHMM(st.now), date: st.date, status: S.ACCEPTED, number: nextNumber(st.date),
+    rejectReason: '', rated: false, createdAt: now,
+    history: [{ status: S.PENDING, at: now }, { status: S.ACCEPTED, at: now }],
+    dining, payMethod, ...(cashReceived !== undefined ? { cashReceived } : {}),
+  };
+  db.orders.push(o);
+  save(); emitOrder(o); emitSlots();
+  c.status = 201;
+  return o;
+}, 'boss');
+
 // 老闆：訂單
 route('GET', '/api/boss/orders', () => {
   const today = taipeiNow().date;
@@ -573,8 +613,7 @@ route('POST', '/api/boss/orders/:id/accept', (c) => {
     expireOrders();
     fail(400, '這筆訂單的取餐時間已經過了，系統已自動取消');
   }
-  const n = db.orders.filter((x) => x.date === o.date && x.number).length + 1;
-  o.number = 'A' + String(n).padStart(2, '0');
+  o.number = nextNumber(o.date);
   setStatus(o, S.ACCEPTED);
   save(); emitOrder(o);
   return o;
@@ -597,8 +636,8 @@ route('POST', '/api/boss/orders/:id/status', (c) => {
   else if (to === S.PICKED && o.status === S.READY) {
     setStatus(o, S.PICKED);
     const u = db.users.find((x) => x.id === o.userId);
-    o.pointsEarned = Math.floor(o.total / db.settings.pointRate);
-    if (u && o.pointsEarned) { u.points += o.pointsEarned; emitUser(u); }
+    o.pointsEarned = o.source === 'pos' ? 0 : Math.floor(o.total / db.settings.pointRate);   // 現場單沒有會員，不發點數
+    if (o.source !== 'pos' && u && o.pointsEarned) { u.points += o.pointsEarned; emitUser(u); }
   } else fail(400, `無法從「${o.status}」改為「${to}」`);
   save(); emitOrder(o);
   return o;
@@ -734,9 +773,11 @@ route('GET', '/api/boss/stats', (c) => {
   const statusCounts = {};
   for (const o of scoped) statusCounts[o.status] = (statusCounts[o.status] || 0) + 1;
   const revenue = sold.reduce((s, o) => s + o.total, 0);
+  const bySource = { online: { orders: 0, revenue: 0 }, pos: { orders: 0, revenue: 0 } };
+  for (const o of sold) { const b = bySource[o.source === 'pos' ? 'pos' : 'online']; b.orders++; b.revenue += o.total; }
   return {
     range, orders: sold.length, revenue, avgOrder: sold.length ? Math.round(revenue / sold.length) : 0,
-    pointsUsed: sold.reduce((s, o) => s + o.pointsUsed, 0), items, ratings, statusCounts,
+    pointsUsed: sold.reduce((s, o) => s + o.pointsUsed, 0), items, ratings, statusCounts, bySource,
   };
 }, 'boss');
 
@@ -830,7 +871,7 @@ route('GET', '/auth/:provider/callback', async (c) => {
 
 // ───────────────────────── 靜態檔案 ─────────────────────────
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
-const PAGES = { '/': 'index.html', '/boss': 'boss.html', '/shop': 'boss.html', '/style.css': 'style.css', '/common.js': 'common.js' };
+const PAGES = { '/': 'index.html', '/boss': 'boss.html', '/shop': 'boss.html', '/pos': 'pos.html', '/style.css': 'style.css', '/common.js': 'common.js' };
 
 async function serveStatic(pathname, res) {
   let file = null;

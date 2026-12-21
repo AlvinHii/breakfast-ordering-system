@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>北寧路早餐店｜櫃檯 POS</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  /* 櫃檯 POS：以平板橫向全螢幕為主，按鈕放大方便觸控 */
+  html, body { height: 100%; }
+  body.pos { display: flex; flex-direction: column; overflow: hidden; background: #EFE4D2; }
+  .pos-top { background: var(--color-fg); color: #fff; display: flex; align-items: center; gap: 16px; padding: 8px 18px; }
+  .pos-top h1 { color: #fff; font-size: 1.25rem; margin-right: auto; }
+  .pos-top .clock { font-family: var(--font-num); font-weight: 800; font-size: 1.25rem; letter-spacing: .04em; }
+  .pos-top .who { opacity: .85; font-size: .9rem; }
+  .pos-top button { min-height: 38px; padding: 4px 14px; background: rgba(255,255,255,.14); color: #fff; }
+  .pos-top button:hover { background: rgba(255,255,255,.26); }
+  .pos-top a { color: #fff; font-size: .9rem; }
+  .pos-note { background: var(--color-danger-soft); color: var(--color-danger); font-weight: 700; padding: 6px 18px; }
+
+  .pos-main { flex: 1; display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
+  .pos-left { display: flex; flex-direction: column; min-height: 0; padding: 12px 12px 12px 16px; }
+  .cats { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 10px; flex-shrink: 0; }
+  .cats button { background: #fff; color: var(--color-secondary); border-color: var(--color-border); white-space: nowrap; }
+  .cats button.on { background: var(--color-secondary); color: #fff; border-color: var(--color-secondary); }
+  .pgrid { flex: 1; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; align-content: start; padding: 2px; }
+  .pitem { position: relative; background: #fff; border: 2px solid var(--color-border); border-radius: 14px; min-height: 104px; padding: 12px; text-align: left; color: var(--color-fg); display: flex; flex-direction: column; justify-content: space-between; box-shadow: var(--shadow-card); }
+  .pitem:hover { background: var(--color-yolk-soft); border-color: var(--color-yolk); }
+  .pitem .t-name { font-size: 1.05rem; font-weight: 700; line-height: 1.3; }
+  .pitem .t-price { font-family: var(--font-num); font-weight: 800; color: var(--color-primary); font-size: 1.15rem; }
+  .pitem .t-opt { position: absolute; top: 8px; right: 10px; font-size: .75rem; color: var(--color-muted-fg); font-weight: 500; }
+  .pitem.combo { border-color: #F7C88A; background: #FFF7EA; }
+  .pitem:disabled { background: #F4EEE6; }
+  .pitem:disabled .t-price { color: var(--color-muted-fg); }
+
+  .ticket { background: #fff; border-left: 1px solid var(--color-border); display: flex; flex-direction: column; min-height: 0; }
+  .ticket-head { padding: 12px 16px; border-bottom: 1px dashed var(--color-border); }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 0; border: 2px solid var(--color-secondary); border-radius: var(--radius-pill); overflow: hidden; margin-top: 8px; }
+  .seg button { border-radius: 0; background: #fff; color: var(--color-secondary); min-height: 40px; border: 0; }
+  .seg button.on { background: var(--color-secondary); color: #fff; }
+  .lines { flex: 1; overflow-y: auto; padding: 4px 16px; }
+  .pline { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--color-border); }
+  .pline .nm { font-weight: 700; }
+  .pline .amt { font-family: var(--font-num); font-weight: 800; min-width: 56px; text-align: right; }
+  .ticket-foot { padding: 12px 16px; border-top: 2px solid var(--color-fg); background: var(--color-bg); }
+  .ticket-foot input { min-height: 40px; }
+  .big-total { display: flex; justify-content: space-between; align-items: baseline; margin: 8px 0; }
+  .big-total b { font-family: var(--font-num); font-size: 2rem; color: var(--color-primary); }
+  .pay-btn { width: 100%; min-height: 60px; font-size: 1.25rem; border-radius: 14px; }
+
+  /* 結帳 */
+  #dlgPay { width: min(560px, 96vw); }
+  .pay-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 14px; }
+  .pay-tabs button { background: #fff; color: var(--color-secondary); border-color: var(--color-border); min-height: 52px; border-radius: 12px; }
+  .pay-tabs button.on { background: var(--color-secondary); color: #fff; border-color: var(--color-secondary); }
+  .cash-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .cash-box { background: var(--color-bg); border-radius: 12px; padding: 10px 14px; }
+  .cash-box .v { font-family: var(--font-num); font-weight: 800; font-size: 1.8rem; }
+  .cash-box.change .v { color: var(--color-fresh); }
+  .cash-box.short .v { color: var(--color-danger); }
+  .quick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 12px 0; }
+  .quick button { background: var(--color-yolk-soft); color: var(--color-secondary); border-color: #F7C88A; border-radius: 12px; }
+  .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .keypad button { min-height: 56px; font-size: 1.4rem; font-family: var(--font-num); background: #fff; color: var(--color-fg); border: 2px solid var(--color-border); border-radius: 12px; }
+  .keypad button:hover { background: var(--color-surface-2); }
+  .qr { width: 180px; height: 180px; margin: 6px auto 10px; border-radius: 12px; border: 10px solid #fff; box-shadow: var(--shadow-card);
+        background: conic-gradient(from 90deg at 2px 2px, #0000 25%, var(--color-fg) 0) 0 0 / 16px 16px,
+                    repeating-linear-gradient(45deg, var(--color-fg) 0 6px, #fff 6px 12px); }
+  .center { text-align: center; }
+
+  /* 收據 */
+  #dlgDone { width: min(440px, 96vw); }
+  .callnum { text-align: center; margin: 6px 0 12px; }
+  .callnum .n { font-family: var(--font-num); font-size: 3.6rem; font-weight: 800; color: var(--color-primary); line-height: 1.1; }
+  .receipt { font-family: "Consolas", "Noto Sans TC", monospace; font-size: .9rem; background: #FFFDF8; border: 1px dashed #CDB99B; padding: 14px 16px; border-radius: 6px; }
+  .receipt h3 { text-align: center; font-size: 1.05rem; }
+  .receipt .r { display: flex; justify-content: space-between; gap: 8px; }
+  .receipt hr { border: 0; border-top: 1px dashed #CDB99B; margin: 8px 0; }
+
+  #dlgToday table { width: 100%; border-collapse: collapse; }
+  #dlgToday td, #dlgToday th { padding: 6px 4px; border-bottom: 1px solid var(--color-border); text-align: left; font-size: .92rem; }
+
+  @media (max-width: 860px) {
+    body.pos { overflow: auto; }
+    .pos-main { grid-template-columns: 1fr; }
+    .ticket { border-left: 0; border-top: 1px solid var(--color-border); min-height: 60vh; }
+  }
+  @media print {
+    body * { visibility: hidden; }
+    #receipt, #receipt * { visibility: visible; }
+    #receipt { position: fixed; left: 0; top: 0; width: 72mm; border: 0; }
+  }
+</style>
+</head>
+<body class="pos">
+<header class="pos-top">
+  <h1>北寧路早餐店｜櫃檯 POS</h1>
+  <span class="clock" id="clock">--:--</span>
+  <span class="who" id="who"></span>
+  <button id="btnToday" class="hidden">今日現場單 <span id="todayCount">0</span></button>
+  <a href="/boss" id="lnkBoss" class="hidden">老闆後台</a>
+  <button id="btnLogout" class="hidden">登出</button>
+</header>
+<div class="pos-note hidden" id="note"></div>
+
+<!-- 登入 -->
+<form id="loginBox" class="panel hidden" style="width:min(360px,92vw);margin:40px auto">
+  <h2>櫃檯登入</h2>
+  <p class="muted">請用老闆帳號登入收銀機。</p>
+  <label>帳號</label><input name="username" autocomplete="username" required>
+  <label>密碼</label><input name="password" type="password" autocomplete="current-password" required>
+  <div class="err hidden" id="loginErr"></div>
+  <button style="width:100%;margin-top:14px">登入</button>
+</form>
+
+<main class="pos-main hidden" id="posMain">
+  <section class="pos-left">
+    <div class="cats" id="cats"></div>
+    <div class="pgrid" id="pgrid"></div>
+  </section>
+  <aside class="ticket">
+    <div class="ticket-head">
+      <div class="spread"><h2 style="font-size:1.15rem">目前這一單</h2><button class="link" id="btnClear">清除</button></div>
+      <div class="seg" role="group" aria-label="內用或外帶"><button data-dining="內用">內用</button><button data-dining="外帶" class="on">外帶</button></div>
+    </div>
+    <div class="lines" id="lines"></div>
+    <div class="ticket-foot">
+      <input id="remark" maxlength="50" placeholder="備註（選填），例如：不要切">
+      <div class="big-total"><span>共 <b id="qtySum" style="font-size:1rem;color:inherit">0</b> 份</span><b id="total">$0</b></div>
+      <button class="pay-btn" id="btnPay" disabled>結帳</button>
+    </div>
+  </aside>
+</main>
+
+<!-- 客製選項 -->
+<dialog id="dlgOpt">
+  <div class="dbody" id="optBody"></div>
+  <div class="dfoot"><button class="ghost" onclick="dlgOpt.close()">取消</button><button id="optAdd">加入</button></div>
+</dialog>
+
+<!-- 結帳 -->
+<dialog id="dlgPay">
+  <div class="dbody">
+    <div class="spread"><h2>結帳</h2><b style="font-family:var(--font-num);font-size:1.6rem;color:var(--color-primary)" id="payTotal"></b></div>
+    <div class="pay-tabs"><button data-pay="現金" class="on">現金</button><button data-pay="行動支付">行動支付</button></div>
+    <div id="cashPane">
+      <div class="cash-row">
+        <div class="cash-box"><div class="muted">收款</div><div class="v" id="cashIn">$0</div></div>
+        <div class="cash-box" id="changeBox"><div class="muted" id="changeLbl">找零</div><div class="v" id="change">$0</div></div>
+      </div>
+      <div class="quick" id="quick"></div>
+      <div class="keypad" id="keypad"></div>
+    </div>
+    <div id="mobilePane" class="hidden center">
+      <p class="muted">模擬行動支付：請顧客掃描 QR Code 付款</p>
+      <div class="qr" aria-hidden="true"></div>
+      <p>確認顧客手機顯示付款成功後，按「確認收款」。</p>
+    </div>
+    <div class="err hidden" id="payErr"></div>
+  </div>
+  <div class="dfoot"><button class="ghost" onclick="dlgPay.close()">返回</button><button class="ok" id="btnConfirm">確認收款</button></div>
+</dialog>
+
+<!-- 完成與收據 -->
+<dialog id="dlgDone">
+  <div class="dbody">
+    <div class="callnum"><div class="muted">取餐號碼</div><div class="n" id="doneNum"></div><div class="muted">已送進製作清單</div></div>
+    <div class="receipt" id="receipt"></div>
+  </div>
+  <div class="dfoot"><button class="ghost" onclick="window.print()">列印收據</button><button id="btnNext">下一位</button></div>
+</dialog>
+
+<!-- 今日現場單 -->
+<dialog id="dlgToday">
+  <div class="dbody"><h2>今日現場單</h2><div id="todayList" style="margin-top:10px"></div></div>
+  <div class="dfoot"><button onclick="dlgToday.close()">關閉</button></div>
+</dialog>
+
+<script src="/common.js"></script>
+<script>
+let me = null, menu = [], combos = [], shop = null, orders = [];
+let ticket = [], dining = '外帶', cat = '套餐', pay = '現金', cash = '', optCtx = null;
+
+const findItem = (id) => menu.find((m) => m.id === id);
+const findCombo = (id) => combos.find((c) => c.id === id);
+// 每一行的單價：餐點本價＋選項加價；套餐依各品項選項加價（和伺服器算法一致，伺服器會再算一次）
+function unitPrice(l) {
+  if (l.type === 'combo') {
+    const c = findCombo(l.ref); if (!c) return 0;
+    return c.price + c.contents.reduce((s, ci, k) => s + calcChoices(ci.groups, l.parts[k]).extra * ci.qty, 0);
+  }
+  const m = findItem(l.ref); return m ? m.price + calcChoices(m.groups, l.choices).extra : 0;
+}
+function lineName(l) {
+  if (l.type === 'combo') {
+    const c = findCombo(l.ref);
+    const note = c ? c.contents.map((ci, k) => calcChoices(ci.groups, l.parts[k]).note).filter(Boolean).join('；') : '';
+    return { name: c ? c.name : '（已下架）', note };
+  }
+  const m = findItem(l.ref);
+  return { name: m ? m.name : '（已下架）', note: m ? calcChoices(m.groups, l.choices).note : '' };
+}
+const total = () => ticket.reduce((s, l) => s + unitPrice(l) * l.qty, 0);
+const portions = () => ticket.reduce((s, l) => s + l.qty, 0);
+
+async function init() {
+  me = await api('/api/me');
+  if (!me || me.role !== 'boss') {
+    $('#loginBox').classList.remove('hidden');
+    if (me) { $('#loginErr').textContent = `目前登入的是顧客「${me.name}」，請改用老闆帳號`; $('#loginErr').classList.remove('hidden'); }
+    return;
+  }
+  $('#posMain').classList.remove('hidden');
+  ['#btnToday', '#lnkBoss', '#btnLogout'].forEach((s) => $(s).classList.remove('hidden'));
+  $('#who').textContent = `收銀：${me.name}`;
+  await Promise.all([loadMenu(), loadOrders()]);
+  connectEvents({
+    menu: () => loadMenu(),
+    order: (o) => { const i = orders.findIndex((x) => x.id === o.id); if (i < 0) orders.push(o); else orders[i] = o; renderToday(); },
+  });
+}
+$('#loginBox').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    const u = await api('/api/login', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
+    if (u.role !== 'boss') throw new Error('這不是老闆帳號');
+    location.reload();
+  } catch (err) { $('#loginErr').textContent = err.message; $('#loginErr').classList.remove('hidden'); }
+};
+$('#btnLogout').onclick = async () => { await api('/api/logout', { method: 'POST', body: {} }); location.reload(); };
+
+// 時鐘以伺服器回報的台北時間為準（clockOffset 是伺服器和這台機器差幾分鐘），營業判斷和伺服器一致
+let clockOffset = 0;
+const localMin = () => { const [h, m] = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date()).split(':').map(Number); return h * 60 + m; };
+function tick() {
+  const now = (localMin() + clockOffset + 1440) % 1440;
+  $('#clock').textContent = `${String(Math.floor(now / 60)).padStart(2, '0')}:${String(now % 60).padStart(2, '0')}`;
+  if (!shop) return;
+  const [oh, om] = shop.open.split(':').map(Number), [ch, cm] = shop.close.split(':').map(Number);
+  const closed = now < oh * 60 + om || now > ch * 60 + cm;
+  $('#note').textContent = closed ? `目前不在營業時間（${shop.open}–${shop.close}），無法結帳` : '';
+  $('#note').classList.toggle('hidden', !closed);
+}
+setInterval(tick, 15000);
+
+// ─────────── 菜單 ───────────
+async function loadMenu() {
+  const d = await api('/api/menu');
+  menu = d.menu; combos = d.combos; shop = d.shop;
+  clockOffset = shop.now - localMin();
+  ticket = ticket.filter((l) => (l.type === 'combo' ? findCombo(l.ref) : findItem(l.ref)));
+  renderCats(); renderTiles(); renderTicket(); tick();
+}
+function categories() { return [...(combos.length ? ['套餐'] : []), ...new Set(menu.map((m) => m.category))]; }
+function renderCats() {
+  const list = categories();
+  if (!list.includes(cat)) cat = list[0];
+  $('#cats').innerHTML = list.map((c) => `<button class="${c === cat ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('');
+  $$('#cats button').forEach((b) => (b.onclick = () => { cat = b.dataset.cat; renderCats(); renderTiles(); }));
+}
+function renderTiles() {
+  const list = cat === '套餐' ? combos.map((c) => ['combo', c]) : menu.filter((m) => m.category === cat).map((m) => ['item', m]);
+  $('#pgrid').innerHTML = list.map(([type, x]) => {
+    const hasOpt = type === 'combo' ? x.contents.some((ci) => ci.groups.length) : x.groups.length;
+    return `<button class="pitem ${type}" ${x.soldOut ? 'disabled' : ''} onclick="tapTile('${type}',${x.id})">
+      ${hasOpt && !x.soldOut ? '<span class="t-opt">可客製</span>' : ''}
+      <span class="t-name">${esc(x.name)}</span>
+      <span class="t-price">${x.soldOut ? '今日售完' : money(x.price)}</span></button>`;
+  }).join('') || '<div class="empty">這個分類沒有餐點</div>';
+}
+
+// 點餐點：有客製選項就跳出選項，沒有就直接加 1 份
+function defaultPicks(groups) {
+  const out = {};
+  for (const g of groups || []) if (g.type === 'one') out[g.name] = [g.choices[0].label];
+  return out;
+}
+function tapTile(type, id) {
+  const x = type === 'combo' ? findCombo(id) : findItem(id);
+  if (!x || x.soldOut) return;
+  const hasOpt = type === 'combo' ? x.contents.some((ci) => ci.groups.length) : x.groups.length;
+  if (!hasOpt) return addLine(type === 'combo' ? { type, ref: id, parts: x.contents.map(() => ({})) } : { type, ref: id, choices: {} });
+  optCtx = { type, id, x };
+  const group = (g, scope, gi) => `<div class="opt-group" data-scope="${scope}" data-group="${esc(g.name)}" data-type="${g.type}">
+      <div class="opt-head">${esc(g.name)} <span class="muted">${GROUP_HINT[g.type]}</span></div>
+      <div class="chips">${g.choices.map((c, ci) => `<label class="chip"><input type="${g.type === 'one' ? 'radio' : 'checkbox'}" name="${scope}-${gi}" value="${esc(c.label)}" ${g.type === 'one' && ci === 0 ? 'checked' : ''}><span>${esc(c.label)}${c.price ? ` <b>+${c.price}</b>` : ''}</span></label>`).join('')}</div></div>`;
+  $('#optBody').innerHTML = `<div class="spread"><h2>${esc(x.name)}</h2><b style="color:var(--color-primary);font-family:var(--font-num);font-size:1.2rem">${money(x.price)}</b></div>`
+    + (type === 'combo'
+      ? x.contents.map((ci, k) => (ci.groups.length ? `<div class="opt-part"><div class="opt-part-name">${esc(ci.name)}${ci.qty > 1 ? ` x ${ci.qty}` : ''}</div>${ci.groups.map((g, gi) => group(g, 'p' + k, gi)).join('')}</div>` : '')).join('')
+      : x.groups.map((g, gi) => group(g, 'i', gi)).join(''));
+  $$('#optBody .opt-group').forEach((g) => g.addEventListener('change', (e) => {
+    if (g.dataset.type === 'maybe' && e.target.checked) $$('input', g).forEach((i) => { if (i !== e.target) i.checked = false; });
+  }));
+  $('#dlgOpt').showModal();
+}
+function readPicks(scope) {
+  const out = {};
+  $$(`#optBody .opt-group[data-scope="${scope}"]`).forEach((g) => { const v = $$('input:checked', g).map((i) => i.value); if (v.length) out[g.dataset.group] = v; });
+  return out;
+}
+$('#optAdd').onclick = () => {
+  const { type, id, x } = optCtx;
+  addLine(type === 'combo' ? { type, ref: id, parts: x.contents.map((_, k) => readPicks('p' + k)) } : { type, ref: id, choices: readPicks('i') });
+  $('#dlgOpt').close();
+};
+function addLine(line) {
+  const key = `${line.type}:${line.ref}:${JSON.stringify(line.choices || line.parts)}`;
+  const hit = ticket.find((l) => l.key === key);
+  if (hit) hit.qty = Math.min(20, hit.qty + 1); else ticket.push({ ...line, key, qty: 1 });
+  renderTicket();
+}
+
+// ─────────── 目前這一單 ───────────
+function renderTicket() {
+  $('#lines').innerHTML = ticket.length ? ticket.map((l, i) => {
+    const { name, note } = lineName(l);
+    return `<div class="pline"><div style="flex:1"><div class="nm">${esc(name)}</div>${note ? `<div class="muted">${esc(note)}</div>` : ''}<div class="muted">${money(unitPrice(l))}</div></div>
+      <div class="qty"><button class="ghost" onclick="chg(${i},-1)" aria-label="減少">−</button>${l.qty}<button class="ghost" onclick="chg(${i},1)" aria-label="增加">＋</button></div>
+      <div class="amt">${money(unitPrice(l) * l.qty)}</div></div>`;
+  }).join('') : '<div class="empty" style="margin-top:30px">點左邊的餐點開始點單</div>';
+  $('#total').textContent = money(total());
+  $('#qtySum').textContent = portions();
+  $('#btnPay').disabled = !ticket.length;
+}
+function chg(i, d) { ticket[i].qty += d; if (ticket[i].qty <= 0) ticket.splice(i, 1); else ticket[i].qty = Math.min(20, ticket[i].qty); renderTicket(); }
+$('#btnClear').onclick = () => { if (!ticket.length || confirm('清除目前這一單？')) { ticket = []; $('#remark').value = ''; renderTicket(); } };
+$$('.seg button').forEach((b) => (b.onclick = () => { dining = b.dataset.dining; $$('.seg button').forEach((x) => x.classList.toggle('on', x === b)); }));
+
+// ─────────── 結帳 ───────────
+function renderPay() {
+  const t = total(), got = Number(cash || 0);
+  $('#payTotal').textContent = money(t);
+  $$('.pay-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.pay === pay));
+  $('#cashPane').classList.toggle('hidden', pay !== '現金');
+  $('#mobilePane').classList.toggle('hidden', pay !== '行動支付');
+  $('#cashIn').textContent = money(got);
+  const short = got < t;
+  $('#changeLbl').textContent = short ? '還差' : '找零';
+  $('#change').textContent = money(Math.abs(got - t));
+  $('#changeBox').classList.toggle('short', short);
+  $('#changeBox').classList.toggle('change', !short);
+  $('#btnConfirm').disabled = pay === '現金' && short;
+  // 常用面額：剛好、下一個 100 的倍數、500、1000
+  const opts = [...new Set([t, Math.ceil(t / 100) * 100, 500, 1000])].filter((v) => v >= t).slice(0, 4);
+  $('#quick').innerHTML = opts.map((v) => `<button onclick="setCash(${v})">${v === t ? '剛好' : money(v)}</button>`).join('');
+}
+function setCash(v) { cash = String(v); renderPay(); }
+function press(k) {
+  if (k === 'C') cash = '';
+  else if (k === '⌫') cash = cash.slice(0, -1);
+  else if ((cash + k).length <= 6) cash = String(Number(cash + k));
+  renderPay();
+}
+$('#keypad').innerHTML = ['7', '8', '9', '4', '5', '6', '1', '2', '3', 'C', '0', '⌫'].map((k) => `<button onclick="press('${k}')">${k}</button>`).join('');
+$$('.pay-tabs button').forEach((b) => (b.onclick = () => { pay = b.dataset.pay; renderPay(); }));
+$('#btnPay').onclick = () => { pay = '現金'; cash = ''; $('#payErr').classList.add('hidden'); renderPay(); $('#dlgPay').showModal(); };
+document.addEventListener('keydown', (e) => {   // 電腦鍵盤也能輸入收款金額
+  if (!$('#dlgPay').open || pay !== '現金') return;
+  if (/^[0-9]$/.test(e.key)) press(e.key);
+  else if (e.key === 'Backspace') press('⌫');
+  else if (e.key === 'Enter' && !$('#btnConfirm').disabled) { e.preventDefault(); $('#btnConfirm').click(); }
+});
+$('#btnConfirm').onclick = async () => {
+  const btn = $('#btnConfirm'); btn.disabled = true;
+  try {
+    const o = await api('/api/pos/orders', { method: 'POST', body: {
+      items: ticket.map(({ type, ref, choices, parts, qty }) => ({ type, ref, choices, parts, qty })),
+      dining, payMethod: pay, cashReceived: pay === '現金' ? Number(cash || 0) : undefined, remark: $('#remark').value.trim(),
+    } });
+    $('#dlgPay').close();
+    showReceipt(o);
+  } catch (err) { $('#payErr').textContent = err.message; $('#payErr').classList.remove('hidden'); }
+  finally { btn.disabled = false; }
+};
+
+function showReceipt(o) {
+  $('#doneNum').textContent = o.number;
+  const at = new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' }).format(new Date(o.createdAt));
+  $('#receipt').innerHTML = `<h3>北寧路早餐店</h3><div class="center muted">${esc(at)}</div><hr>
+    <div class="r"><span>取餐號碼</span><b>${esc(o.number)}</b></div><div class="r"><span>${esc(o.dining)}</span><span>單號 #${o.id}</span></div><hr>
+    ${o.items.map((l) => `<div class="r"><span>${esc(l.name)} x${l.qty}</span><span>${money(l.price * l.qty)}</span></div>${l.note ? `<div class="muted">　${esc(l.note)}</div>` : ''}`).join('')}
+    ${o.remark ? `<div class="muted">備註：${esc(o.remark)}</div>` : ''}<hr>
+    <div class="r"><b>合計</b><b>${money(o.total)}</b></div>
+    <div class="r"><span>${esc(o.payMethod)}</span><span>${money(o.payMethod === '現金' ? o.cashReceived : o.total)}</span></div>
+    ${o.payMethod === '現金' ? `<div class="r"><span>找零</span><span>${money(o.cashReceived - o.total)}</span></div>` : ''}
+    <hr><div class="center muted">謝謝光臨，叫號時請憑號碼取餐</div>`;
+  $('#dlgDone').showModal();
+  if (!orders.some((x) => x.id === o.id)) orders.push(o);
+  renderToday();
+}
+$('#btnNext').onclick = () => { ticket = []; $('#remark').value = ''; renderTicket(); $('#dlgDone').close(); };
+
+// ─────────── 今日現場單 ───────────
+async function loadOrders() { orders = await api('/api/boss/orders'); renderToday(); }
+function renderToday() {
+  const today = shop ? shop.date : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(new Date());   // 以伺服器日期為準
+  const list = orders.filter((o) => o.source === 'pos' && o.date === today).sort((a, b) => b.id - a.id);
+  $('#todayCount').textContent = list.length;
+  const sum = list.filter((o) => o.status !== '已取消').reduce((s, o) => s + o.total, 0);
+  $('#todayList').innerHTML = list.length
+    ? `<p class="muted">共 ${list.length} 單，收款 ${money(sum)}（不含已取消）</p><table><tr><th>號碼</th><th>時間</th><th>內容</th><th>金額</th><th>狀態</th></tr>
+      ${list.map((o) => `<tr><td><b>${esc(o.number)}</b></td><td>${esc(o.pickupTime)}</td><td>${esc(o.dining || '')}・${o.items.reduce((s, l) => s + l.qty, 0)} 份</td><td>${money(o.total)}<div class="muted">${esc(o.payMethod || '')}</div></td><td>${statusTag(o.status)}</td></tr>`).join('')}</table>`
+    : '<p class="muted">今天還沒有現場單</p>';
+}
+$('#btnToday').onclick = () => { renderToday(); $('#dlgToday').showModal(); };
+
+tick();
+init();
+</script>
+</body>
+</html>

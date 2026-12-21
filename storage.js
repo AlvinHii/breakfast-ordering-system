@@ -25,7 +25,8 @@ const tables = {
     ['pickup_time', 'pickupTime'], ['order_date', 'date'], ['status', 'status'], ['number', 'number'],
     ['reject_reason', 'rejectReason'], ['cancel_reason', 'cancelReason', 'optional'], ['rated', 'rated'],
     ['created_at', 'createdAt'], ['history', 'history', 'json'], ['remark', 'remark'],
-    ['requested_time', 'requestedTime', 'optional'],
+    ['requested_time', 'requestedTime', 'optional'], ['source', 'source'], ['dining', 'dining', 'optional'],
+    ['pay_method', 'payMethod', 'optional'], ['cash_received', 'cashReceived', 'optional'],
   ],
   ratings: [
     ['id', 'id'], ['order_id', 'orderId'], ['user_id', 'userId'], ['ref', 'ref'],
