@@ -34,6 +34,7 @@ npm start
 | 櫃檯 POS | http://localhost:3000/pos | boss / boss1234（平板全螢幕使用） |
 | 今日帳單 | http://localhost:3000/bill | 同老闆後台 |
 
+- 剛架設好只有 6 道單品、1 個套餐。想要和簡報截圖一樣的 20 道單品、4 個套餐，先 `npm start` 啟動一次再停止，執行 `node database/expand-menu.js --apply`；也可以在老闆後台自己新增。
 - 簡單版：備份時複製 `data.json` 和 `uploads/`。改用資料庫版時重新執行 `npm run setup` 選 2，資料庫若是空的，第一次啟動會把這兩處的資料搬進去，原檔保留。
 - 資料庫版：首次啟動在 PostgreSQL 建立獨立的 `breakfast_shop` schema：有本機 `data.json` 就匯入並保留原檔，沒有才建立示範資料。已初始化不重複匯入，刪除 JSON 不會清空資料庫。
 - `.env` 僅供本機使用，不提交 GitHub。組員可從範本建立自己的設定；部署時在主機設定環境變數。請勿將含密碼的網址貼入原始碼、HackMD 或 commit。

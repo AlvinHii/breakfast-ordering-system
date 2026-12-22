@@ -155,6 +155,27 @@ test('JSON storage keeps the same order rules without a database', { timeout: 12
     await stop(app);
   });
 
+  await t.test('menu expansion adds the full sample menu to the JSON version', async () => {
+    const file = path.join(scratch, 'menu.json');
+    const expand = (...args) => {
+      const run = spawnSync(process.execPath, [path.join(root, 'database/expand-menu.js'), ...args], { cwd: root, env: environment({ DATA_FILE: file }), encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stderr);
+      return JSON.parse(run.stdout);
+    };
+    await stop(await start({ DATA_FILE: file }));
+    const before = fs.readFileSync(file, 'utf8');
+    assert.equal(expand().menuCount, 20);
+    assert.equal(fs.readFileSync(file, 'utf8'), before, '預覽時不可寫入');
+    expand('--apply');
+    assert.deepEqual(expand('--apply').added, [], '重複執行不可加出同名餐點');
+    const shop = await start({ DATA_FILE: file });
+    const menu = await (await fetch(shop.url + '/api/menu')).json();
+    await stop(shop);
+    assert.equal(menu.menu.length, 20);
+    assert.equal(menu.combos.length, 4);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).users, JSON.parse(before).users);
+  });
+
   await t.test('never overwrites a damaged file and refuses unsafe or missing choices', async () => {
     const broken = path.join(scratch, 'broken.json');
     fs.writeFileSync(broken, '{"menu": [');

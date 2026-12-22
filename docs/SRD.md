@@ -545,7 +545,7 @@ Iteration 1 對應第一次報告的 MVP（US-01～US-06）；Iteration 2 為 11
 
 #### 示範菜單
 
-目前已由 6 道單品、1 個套餐擴充為 20 道單品、4 個套餐。老闆可在後台自行增減。`database/expand-menu.js` 可先預覽再套用，跳過同名項目、不在每次啟動時自動執行；老闆後台仍可日常維護菜單。
+目前已由 6 道單品、1 個套餐擴充為 20 道單品、4 個套餐。老闆可在後台自行增減。剛架設好的網站只有原本的 6 道單品、1 個套餐；執行 `node database/expand-menu.js --apply` 會補上其餘示範餐點，簡單版和資料庫版都適用。不加 `--apply` 只預覽，同名項目會跳過，也不會在每次啟動時自動執行。
 
 ## <span id="section7">非功能需求 (Non-functional Requirements)</span>
 
