@@ -105,17 +105,16 @@
     .pay-btn { min-height: 48px; }
     .keypad button { min-height: 48px; }
   }
-  /* 只印收據，用一般 80mm 收據紙的寬度，不印底色 */
-  @page { margin: 4mm; }
+  /* 只印收據（#slip），用出單機的 80mm 熱感紙；取餐號碼放大，客人拿著對叫號 */
+  #slip { position: absolute; left: -200mm; top: 0; visibility: hidden; width: 80mm; padding: 4mm; border: 0; border-radius: 0; background: #fff; }
+  #slip, #slip * { color: #000; }
+  #slip hr { border-color: #000; }
+  #slip .num { display: block; text-align: center; }
+  #slip .num b { display: block; font-size: 3.2rem; line-height: 1.1; }
   @media print {
-    body.pos { background: none; }
-    body * { visibility: hidden; }
-    dialog::backdrop { display: none; }
-    #receipt, #receipt * { visibility: visible; color: #000; }
-    #receipt { position: fixed; left: 0; top: 0; width: 72mm; padding: 0; border: 0; background: none; }
-    /* 螢幕上方已有大字號碼，紙本則把收據裡的號碼放大，客人拿著對叫號 */
-    #receipt .num { display: block; text-align: center; }
-    #receipt .num b { display: block; font-size: 3.2rem; line-height: 1.1; }
+    body.pos { display: block; height: auto; overflow: visible; background: none; }
+    body.pos > *:not(#slip) { display: none; }
+    #slip { position: static; visibility: visible; }
   }
 </style>
 </head>
@@ -186,6 +185,9 @@
   </div>
   <div class="dfoot"><button class="ghost" onclick="dlgPay.close()">返回</button><button class="ok" id="btnConfirm">確認收款</button></div>
 </dialog>
+
+<!-- 列印用的收據，螢幕上看不到 -->
+<div class="receipt" id="slip" aria-hidden="true"></div>
 
 <!-- 完成與收據 -->
 <dialog id="dlgDone">
@@ -417,11 +419,14 @@ function showReceipt(o) {
     <div class="r"><span>${esc(o.payMethod)}</span><span>${money(o.payMethod === '現金' ? o.cashReceived : o.total)}</span></div>
     ${o.payMethod === '現金' ? `<div class="r"><span>找零</span><span>${money(o.cashReceived - o.total)}</span></div>` : ''}
     <hr><div class="center muted">謝謝光臨，叫號時請憑號碼取餐</div>`;
+  $('#slip').innerHTML = $('#receipt').innerHTML;
+  rollPaper($('#slip'));
   $('#dlgDone').showModal();
   if (!orders.some((x) => x.id === o.id)) orders.push(o);
   renderToday();
 }
 $('#btnNext').onclick = () => $('#dlgDone').close();
+window.addEventListener('beforeprint', () => rollPaper($('#slip')));   // 字型載入後高度可能改變，列印前再量一次
 
 // ─────────── 今日現場單 ───────────
 async function loadOrders() { orders = await api('/api/boss/orders'); renderToday(); }

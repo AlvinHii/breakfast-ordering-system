@@ -74,6 +74,14 @@ function calcChoices(groups, picked = {}) {
   return { extra, note: parts.join('、') };
 }
 
+// 出單機的熱感紙：寬 80mm，長度依內容決定，印完不會多出一大段空白
+function rollPaper(el) {
+  let style = $('#rollPaper');
+  if (!style) { style = document.createElement('style'); style.id = 'rollPaper'; document.head.appendChild(style); }
+  const mm = Math.max(90, Math.ceil(el.getBoundingClientRect().height * 25.4 / 96) + 2);
+  style.textContent = `@page { size: 80mm ${mm}mm; margin: 0; }`;
+}
+
 // 即時推播連線（Server-Sent Events），斷線會自動重連
 function connectEvents(handlers) {
   const es = new EventSource('/api/events');
