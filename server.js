@@ -1,19 +1,21 @@
 'use strict';
-// 北寧路早餐店系統 — PostgreSQL 版，需要 Node.js 24 以上。
+// 北寧路早餐店系統，需要 Node.js 24 以上。資料存在 PostgreSQL 或 JSON 檔，架設時用 npm run setup 選擇。
 
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { databaseConfig, databaseError } = require('./config');
+const { storageKind, databaseConfig, databaseError } = require('./config');
 const { Storage } = require('./storage');
+const { JsonStorage } = require('./storage-json');
 
 const PORT = process.env.PORT === undefined ? 3000 : Number(process.env.PORT);
 const PRODUCTION = process.env.NODE_ENV === 'production';
 const BASE_URL = (process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 const ROOT = __dirname;
-const DATA_FILE = path.resolve(process.env.LEGACY_DATA_FILE || path.join(ROOT, 'data.json'));
-const storage = new Storage(databaseConfig());
+const DATA_FILE = path.resolve(process.env.DATA_FILE || path.join(ROOT, 'data.json'));               // 簡單版的資料檔
+const LEGACY_FILE = path.resolve(process.env.LEGACY_DATA_FILE || path.join(ROOT, 'data.json'));      // 資料庫是空的時候，從這個檔案搬資料
 const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || path.join(ROOT, 'uploads'));
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const MAX_BODY = 4 * 1024 * 1024;          // 4 MB（含 base64 照片）
@@ -66,6 +68,7 @@ function shopState() {
 }
 
 // ───────────────────────── 資料存取 ─────────────────────────
+let storage;   // 啟動時依設定建立 PostgreSQL 或 JSON 版
 let db;
 let dirty = false;
 let pendingEvents = null;
@@ -147,8 +150,8 @@ function seed() {
 function load() {
   const firstRun = !db;
   if (firstRun) {
-    if (fs.existsSync(DATA_FILE)) {
-      db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    if (storage.kind === 'postgres' && fs.existsSync(LEGACY_FILE)) {
+      db = JSON.parse(fs.readFileSync(LEGACY_FILE, 'utf8'));
       console.log('正在匯入舊 data.json；原檔保留不變。');
     } else seed();
   }
@@ -179,7 +182,7 @@ function load() {
       migrated = true;
     }
   }
-  if (firstRun || migrated) save();
+  if (firstRun || migrated || storage.kind === 'json') save();   // JSON 檔每次啟動都補齊舊版缺的欄位
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 }
 
@@ -817,6 +820,32 @@ route('GET', '/api/boss/history', (c) => {
   };
 }, 'boss');
 
+// 老闆：今日帳單，由 /bill 頁面印成紙本保存。readAt 是讀取訂單的時間，帳單只包含這之前的訂單。
+route('GET', '/api/boss/daily-bill', (c) => {
+  const { date } = taipeiNow();
+  const orders = db.orders.filter((o) => o.date === date).sort((a, b) => a.id - b.id);
+  const sold = orders.filter((o) => ACTIVE_SALE.includes(o.status));
+  const sum = (list) => ({ orders: list.length, revenue: list.reduce((s, o) => s + o.total, 0) });
+  const pos = (method) => sum(sold.filter((o) => o.source === 'pos' && o.payMethod === method));
+  const count = (status) => orders.filter((o) => o.status === status).length;
+  const items = {};
+  for (const l of sold.flatMap((o) => o.items)) {
+    const row = items[l.name] ||= { name: l.name, qty: 0, revenue: 0 };
+    row.qty += l.qty; row.revenue += l.price * l.qty;
+  }
+  return {
+    date, readAt: new Date().toISOString(), printedBy: c.user.name, open: db.settings.open, close: db.settings.close,
+    summary: {
+      ...sum(sold), portions: sold.reduce((s, o) => s + orderPortions(o.items), 0),
+      subtotal: sold.reduce((s, o) => s + o.subtotal, 0), pointsUsed: sold.reduce((s, o) => s + o.pointsUsed, 0),
+      online: sum(sold.filter((o) => o.source !== 'pos')), cash: pos('現金'), mobile: pos('行動支付'),
+      unpicked: sum(sold.filter((o) => o.status !== S.PICKED)),
+      pending: count(S.PENDING), cancelled: count(S.CANCELLED), rejected: count(S.REJECTED),
+    },
+    items: Object.values(items).sort((a, b) => b.qty - a.qty || b.revenue - a.revenue), orders,
+  };
+}, 'boss');
+
 // ───────────────────────── 第三方登入（OAuth 2.0） ─────────────────────────
 const PROVIDERS = {
   github: {
@@ -871,7 +900,7 @@ route('GET', '/auth/:provider/callback', async (c) => {
 
 // ───────────────────────── 靜態檔案 ─────────────────────────
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
-const PAGES = { '/': 'index.html', '/boss': 'boss.html', '/shop': 'boss.html', '/pos': 'pos.html', '/style.css': 'style.css', '/common.js': 'common.js' };
+const PAGES = { '/': 'index.html', '/boss': 'boss.html', '/shop': 'boss.html', '/pos': 'pos.html', '/bill': 'bill.html', '/style.css': 'style.css', '/common.js': 'common.js' };
 
 async function serveStatic(pathname, res) {
   let file = null;
@@ -920,7 +949,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
     if (req.method === 'GET' && url.pathname === '/healthz') {
-      await storage.pool.query('SELECT 1');
+      await storage.ping();
       return sendJson(res, 200, { status: 'ok' });
     }
     if (req.method === 'GET' && await serveStatic(url.pathname, res)) return;
@@ -969,10 +998,10 @@ let stopping = false;
 async function start() {
   if (PRODUCTION && (!process.env.BOSS_PASSWORD || process.env.BOSS_PASSWORD.length < 12 || process.env.BOSS_PASSWORD === 'boss1234')) {
     console.error('正式環境請設定至少 12 字元的 BOSS_PASSWORD。');
-    await storage.close();
     process.exitCode = 1;
     return;
   }
+  storage = storageKind() === 'json' ? new JsonStorage({ file: DATA_FILE, uploadDir: UPLOAD_DIR }) : new Storage(databaseConfig());
   await storage.initialize();
   await withState(async client => {
     load();
@@ -985,16 +1014,22 @@ async function start() {
     expireOrders();
   });
   if (process.argv.includes('--migrate-only')) {
-    console.log('PostgreSQL 資料表及初始資料已就緒。');
+    console.log(`資料已就緒（${storage.label}）。`);
     await storage.close();
     return;
   }
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(PORT, resolve); });
   expiryTimer = setInterval(() => withState(expireOrders).catch(e => console.error(databaseError(e))), 30000);
   expiryTimer.unref();
-  console.log('北寧路早餐店系統已啟動（PostgreSQL）');
+  console.log(`北寧路早餐店系統已啟動（${storage.label}）`);
   console.log(`  顧客點餐： ${BASE_URL}/`);
   console.log(`  老闆後台： ${BASE_URL}/boss`);
+  console.log(`  櫃檯 POS： ${BASE_URL}/pos`);
+  if (storage.kind === 'json') {
+    // 店內使用：列出這台電腦的區域網路位址，手機連同一個 Wi-Fi 就能開。
+    const addresses = Object.values(os.networkInterfaces()).flat().filter(a => a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.'));
+    for (const a of addresses) console.log(`  同一個 Wi-Fi 的手機或平板： http://${a.address}:${PORT}/`);
+  }
   if (process.send) process.send({ type: 'ready', port: server.address().port });
   // 不輸出密碼或資料庫連線字串。
 }
@@ -1011,6 +1046,6 @@ process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 start().catch(async error => {
   console.error(databaseError(error));
-  await storage.close().catch(() => {});
+  await storage?.close().catch(() => {});
   process.exitCode = 1;
 });

@@ -70,6 +70,9 @@ button.secondary { background: var(--color-card); color: var(--color-secondary);
 button.secondary:hover { background: var(--color-yolk-soft); }
 button.link { background: none; color: var(--color-muted-fg); min-height: 0; padding: 4px 6px; font-weight: 500; text-decoration: underline; border: 0; }
 button.link:hover { color: var(--color-danger); }
+/* 外觀和次要按鈕相同的連結 */
+.btn-link { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 20px; border: 2px solid var(--color-secondary); border-radius: 10px; background: var(--color-card); color: var(--color-secondary); font-weight: 700; text-decoration: none; }
+.btn-link:hover { background: var(--color-yolk-soft); }
 button.danger { background: var(--color-danger); }
 button.danger:hover { background: #991B1B; }
 button.ok { background: var(--color-fresh); }

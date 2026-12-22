@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Pool } = require('pg');
+const { SetupError } = require('./config');
 
 // SQL 識別字只取自固定定義；使用者輸入一律使用 $1 等參數。
 const tables = {
@@ -40,13 +41,15 @@ function records(state, table) {
 }
 class Storage {
   constructor({ connectionString, schema = 'breakfast_shop' }) {
-    if (!/^[a-z][a-z0-9_]{0,62}$/.test(schema)) throw new Error('DB_SCHEMA 格式不正確');
+    if (!/^[a-z][a-z0-9_]{0,62}$/.test(schema)) throw new SetupError('DB_SCHEMA 格式不正確');
     let url;
     try { url = new URL(connectionString); }
-    catch { throw new Error('DATABASE_URL 格式不正確，請填入完整 PostgreSQL 網址'); }
-    if (!['postgres:', 'postgresql:'].includes(url.protocol)) throw new Error('DATABASE_URL 必須是 PostgreSQL 網址');
+    catch { throw new SetupError('DATABASE_URL 格式不正確，請填入完整 PostgreSQL 網址'); }
+    if (!['postgres:', 'postgresql:'].includes(url.protocol)) throw new SetupError('DATABASE_URL 必須是 PostgreSQL 網址');
     // 雲端連線維持 TLS 憑證驗證。
     if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(url.hostname)) url.searchParams.set('sslmode', 'verify-full');
+    this.kind = 'postgres';
+    this.label = 'PostgreSQL';
     this.schema = schema;
     this.pool = new Pool({ connectionString: url.toString(), max: 3, connectionTimeoutMillis: 15000, idleTimeoutMillis: 30000 });
     this.pool.on('error', error => console.error('PostgreSQL 閒置連線中斷：', error.code || 'CONNECTION_ERROR'));
@@ -127,6 +130,7 @@ class Storage {
     await client.query(`INSERT INTO system_state(key, value) VALUES ('seq',$1::jsonb), ('initialized','true')
       ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, [JSON.stringify(state.seq)]);
   }
+  async ping() { await this.pool.query('SELECT 1'); }
   async close() { await this.pool.end(); }
   async putPhoto(client, name, contentType, data) {
     await client.query('INSERT INTO photos(name, content_type, data) VALUES ($1,$2,$3) ON CONFLICT(name) DO NOTHING', [name, contentType, data]);

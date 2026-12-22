@@ -2,11 +2,12 @@
   "name": "breakfast-shop",
   "version": "2.1.0",
   "private": true,
-  "description": "北寧路早餐店線上點餐與製作管理系統（PostgreSQL）",
+  "description": "北寧路早餐店線上點餐與製作管理系統（PostgreSQL 或 JSON 檔）",
   "engines": {
     "node": ">=24.0.0"
   },
   "scripts": {
+    "setup": "node database/setup.js",
     "start": "node server.js",
     "test": "node --test test/*.test.js",
     "test:pooled": "node test/pooled.cjs",
