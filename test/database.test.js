@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const net = require('node:net');
 const { databaseConfig } = require('../config');
 const { Storage } = require('../storage');
 const root = path.join(__dirname, '..');
@@ -15,6 +16,7 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
   const suffix = crypto.randomBytes(6).toString('hex');
   const schema = `test_breakfast_${suffix}`;
   const importedSchema = `${schema}_import`;
+  const movedSchema = `${schema}_moved`;
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'breakfast-pg-test-'));
   const config = { ...databaseConfig(), schema };
   const storage = new Storage(config);
@@ -24,7 +26,7 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
   async function start(targetSchema = schema, legacyFile = path.join(scratch, 'absent.json'), overrides = {}) {
     const child = fork(path.join(root, 'server.js'), [], {
       cwd: root,
-      env: { ...process.env, NODE_ENV: 'test', PORT: '0', DB_SCHEMA: targetSchema, BOSS_PASSWORD: 'testboss1234', LEGACY_DATA_FILE: legacyFile, UPLOAD_DIR: path.join(scratch, 'uploads'), ...overrides },
+      env: { ...process.env, NODE_ENV: 'test', PORT: '0', DB_SCHEMA: targetSchema, BOSS_PASSWORD: 'testboss1234', LEGACY_DATA_FILE: legacyFile, DATA_FILE: path.join(scratch, 'absent.db'), UPLOAD_DIR: path.join(scratch, 'uploads'), ...overrides },
       execArgv: ['--require', path.join(__dirname, 'clock.cjs')],
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     });
@@ -57,8 +59,8 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
   t.after(async () => {
     for (const child of processes) { if (child.exitCode !== null || child.signalCode) continue; const exit = once(child, 'exit'); child.kill(); await exit; }
     // 僅刪除這次測試自行建立、名稱已驗證的 schema。
-    for (const name of [schema, importedSchema]) {
-      assert.match(name, /^test_breakfast_[a-f0-9]{12}(_import)?$/);
+    for (const name of [schema, importedSchema, movedSchema]) {
+      assert.match(name, /^test_breakfast_[a-f0-9]{12}(_import|_moved)?$/);
       await storage.pool.query(`DROP SCHEMA IF EXISTS "${name}" CASCADE`);
     }
     await storage.close();
@@ -223,7 +225,7 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.equal(orders[0].remark, '');
     assert.ok(orders.every(order => order.source === 'online'));
     const version = await imported.pool.query(`SELECT value FROM "${importedSchema}".system_state WHERE key='schema_version'`);
-    assert.equal(version.rows[0].value, 4);
+    assert.equal(version.rows[0].value, 5);
     assert.equal((await imported.pool.query(`SELECT slot_capacity FROM "${importedSchema}".settings`)).rows[0].slot_capacity, 0);
     await stop(upgraded);
   });
@@ -247,6 +249,37 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     });
     assert.equal(response.status, 200);
     assert.match(response.headers.get('set-cookie'), /; Secure/);
+    await stop(production);
+  });
+  await t.test('a malformed address gets an error instead of stopping the site', async () => {
+    // fetch 會先檢查網址，所以直接用 socket 送出瀏覽器不會送的內容。
+    const answer = await new Promise((resolve, reject) => {
+      const socket = net.connect(Number(new URL(app.url).port), '127.0.0.1', () => socket.write('GET // HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'));
+      let text = '';
+      socket.on('data', chunk => { text += chunk; });
+      socket.on('close', () => resolve(text));
+      socket.on('error', reject);
+    });
+    assert.match(answer, /^HTTP\/1\.1 400 /);
+    assert.equal((await api('/healthz')).value.status, 'ok');
+  });
+  await t.test('login pages show demo accounts locally but never in production', async () => {
+    const page = async (instance, route) => {
+      const response = await fetch(instance.url + route);
+      assert.equal(response.status, 200);
+      return response.text();
+    };
+    const hint = /示範帳號|demo1234|boss1234/;
+    assert.match(await page(app, '/'), hint);
+    assert.match(await page(app, '/boss'), hint);
+    const production = await start(importedSchema, path.join(scratch, 'absent.json'), {
+      NODE_ENV: 'production', BOSS_PASSWORD: 'ProductionTestPassword1234', RENDER_EXTERNAL_URL: 'https://test.example',
+    });
+    for (const route of ['/', '/boss', '/shop', '/pos']) {
+      const html = await page(production, route);
+      assert.doesNotMatch(html, hint, route);
+      assert.match(html, /name="password"[\s\S]*<\/form>[\s\S]*<\/html>/, `${route} 仍要有完整的登入表單`);
+    }
     await stop(production);
   });
   await t.test('pickup slot capacity blocks full 15-minute slots, frees cancelled portions and survives restart', async () => {
@@ -333,5 +366,63 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.deepEqual([stored.source, stored.dining, stored.payMethod, stored.cashReceived, stored.remark], ['pos', '內用', '現金', 500, '不要切']);
     const row = await storage.pool.query(`SELECT source, pay_method FROM "${schema}".orders WHERE id = $1`, [mobile.id]);
     assert.deepEqual(row.rows[0], { source: 'pos', pay_method: '行動支付' });
+  });
+  await t.test('daily bill reads the same totals from PostgreSQL', async () => {
+    const bill = (await api('/api/boss/daily-bill', { cookie: boss })).value;
+    const stats = (await api('/api/boss/stats?range=today', { cookie: boss })).value;
+    assert.equal(bill.date, '2030-01-01');
+    assert.deepEqual([bill.summary.orders, bill.summary.revenue, bill.summary.pointsUsed], [stats.orders, stats.revenue, stats.pointsUsed]);
+    assert.equal(bill.summary.subtotal - bill.summary.pointsUsed, bill.summary.revenue);
+    assert.equal(bill.summary.cash.revenue + bill.summary.mobile.revenue, stats.bySource.pos.revenue);
+    assert.equal(bill.items.reduce((sum, item) => sum + item.revenue, 0), bill.summary.subtotal);
+  });
+  await t.test('sending the same order again returns the first one instead of ordering twice', async () => {
+    const repeatCustomer = (await api('/api/register', { body: { username: 'repeat1', password: 'repeat1234', name: '重送同學' } })).cookie;
+    const otherCustomer = (await api('/api/register', { body: { username: 'repeat2', password: 'repeat1234', name: '另一位同學' } })).cookie;
+    await storage.pool.query(`UPDATE "${schema}".users SET points = 10 WHERE username = 'repeat1'`);
+    const requestKey = 'ab'.repeat(16);
+    const body = { ...orderBody, items: [{ ...orderBody.items[0], qty: 4 }], pickupTime: '13:00', usePoints: 6, requestKey };
+    const send = (cookie = repeatCustomer, changes = {}) => fetch(app.url + '/api/orders', { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, ...changes }) });
+    // 連按兩次：同時送達，只建立一張；時段上限 4 份，算兩次就會額滿。
+    const both = await Promise.all([send(), send()]);
+    assert.deepEqual(both.map(r => r.status).sort(), [200, 201]);
+    const [first, second] = await Promise.all(both.map(r => r.json()));
+    assert.equal(first.id, second.id);
+    assert.deepEqual([first.repeated, second.repeated].filter(Boolean), [true]);
+    assert.equal((await api('/api/me', { cookie: repeatCustomer })).value.points, 4, '點數只扣一次');
+    assert.equal((await api('/api/menu')).value.shop.slotLoad['13:00'], 4);
+    // 沒收到結果、過一陣子才再送：伺服器重啟或老闆已接單都認得
+    await stop(app);
+    app = await start();
+    await api(`/api/boss/orders/${first.id}/accept`, { cookie: boss, body: {} });
+    const late = await send(repeatCustomer, { pickupTime: '13:20' });
+    assert.equal(late.status, 200);
+    assert.equal((await late.json()).pickupTime, '13:00');
+    assert.equal((await api('/api/my/orders', { cookie: repeatCustomer })).value.length, 1);
+    // 別人剛好用同一個編號，不可看到或擋到對方的訂單
+    const other = await send(otherCustomer, { pickupTime: '13:30', usePoints: 0 });
+    assert.equal(other.status, 201);
+    assert.notEqual((await other.json()).id, first.id);
+    assert.equal((await send(repeatCustomer, { pickupTime: '13:45', usePoints: 0, requestKey: 'cd'.repeat(16) })).status, 201, '新的一張照樣可以點');
+    for (const bad of ['short', 'x'.repeat(32), ['ab'.repeat(16)], 5]) assert.equal((await send(repeatCustomer, { requestKey: bad })).status, 400);
+  });
+  await t.test('data from the simple version moves into PostgreSQL with photos and POS orders', async () => {
+    const folder = path.join(scratch, 'simple');
+    const uploads = path.join(folder, 'uploads');
+    const file = path.join(folder, 'shop.db');
+    const simple = await start(movedSchema, undefined, { STORAGE: 'sqlite', DATABASE_URL: '', DATA_FILE: file, UPLOAD_DIR: uploads });
+    const cookie = (await api('/api/login', { instance: simple, body: { username: 'boss', password: 'testboss1234' } })).cookie;
+    const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2uoAAAAASUVORK5CYII=', 'base64');
+    const photo = (await api('/api/boss/upload', { instance: simple, cookie, body: { dataUrl: 'data:image/png;base64,' + bytes.toString('base64') } })).value;
+    const sold = (await api('/api/pos/orders', { instance: simple, cookie, body: { items: [{ type: 'item', ref: 5, qty: 1, choices: { '冰塊': ['去冰'], '甜度': ['半糖'] } }], dining: '外帶', payMethod: '現金', cashReceived: 50 }, status: 201 })).value;
+    await stop(simple);
+    const original = fs.readFileSync(file);
+    const upgraded = await start(movedSchema, undefined, { STORAGE: 'postgres', DATA_FILE: file, UPLOAD_DIR: uploads });
+    assert.ok(original.equals(fs.readFileSync(file)), '原檔保留不變');
+    const stored = (await api('/api/boss/orders', { instance: upgraded, cookie })).value;
+    assert.deepEqual([stored[0].number, stored[0].total, stored[0].cashReceived], [sold.number, sold.total, 50]);
+    const rows = await storage.pool.query(`SELECT data FROM "${movedSchema}".photos WHERE name = $1`, [photo.url.split('/').pop()]);
+    assert.deepEqual(rows.rows[0].data, bytes);
+    await stop(upgraded);
   });
 });

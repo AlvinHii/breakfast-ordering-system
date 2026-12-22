@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>北寧路早餐店｜今日帳單</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  .bill-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; max-width: 480px; margin: 20px auto 14px; padding: 0 12px; }
+  .bill-bar .muted { flex-basis: 100%; }
+  /* 出單機的 80mm 熱感紙：左右各留 4mm，螢幕預覽和紙本同寬同字，只用黑色 */
+  .bill { box-sizing: border-box; width: 80mm; margin: 0 auto 32px; padding: 5mm 4mm; background: #fff; color: #000; font-size: 9.5pt; line-height: 1.45; box-shadow: 0 1px 6px rgba(66, 32, 6, .18); }
+  .bill h1 { font-size: 16pt; color: #000; text-align: center; }
+  .bill h2 { font-size: 11pt; color: #000; margin: 0 0 1mm; }
+  .bill .shop { text-align: center; }
+  .bill hr { border: 0; border-top: 1px dashed #000; margin: 2.5mm 0; }
+  .bill .r { display: flex; justify-content: space-between; gap: 2mm; }
+  .bill .r > :last-child { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .bill .grand { font-size: 14pt; font-weight: 700; }
+  .bill .note { margin: 2mm 0 0; font-size: 9pt; }
+  .bill .entry { padding: 1.5mm 0; border-top: 1px dotted #000; break-inside: avoid; }
+  .bill .entry b { font-variant-numeric: tabular-nums; }
+  .bill .end { text-align: center; }
+  @media print {
+    body { background: #fff; }
+    .bill-bar, #toasts { display: none; }
+    .bill { margin: 0; box-shadow: none; }
+  }
+</style>
+</head>
+<body>
+<div class="bill-bar">
+  <a class="btn-link" href="/boss">回老闆後台</a>
+  <button id="btnPrint" disabled>列印</button>
+  <span class="muted">用出單機的 80mm 熱感紙列印。沒有出單機時，印表機選「另存為 PDF」。</span>
+</div>
+<main class="bill" id="bill"><p>讀取今天的訂單…</p></main>
+
+<script src="/common.js"></script>
+<script>
+let bill = null, clockOffset = 0;
+const part = (iso, options) => new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', hourCycle: 'h23', ...options }).format(new Date(iso));
+const ymd = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(new Date(iso));
+const weekday = (iso) => part(iso, { weekday: 'short' });
+const clock = (iso) => part(iso, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const stamp = (iso) => `${ymd(iso)}（${weekday(iso)}）${clock(iso)}`;
+const row = (label, value, cls = '') => `<div class="r ${cls}"><span>${label}</span><span>${value}</span></div>`;
+const paid = (label, s) => row(label, `${s.orders} 單　${money(s.revenue)}`);
+
+function render() {
+  const s = bill.summary;
+  const left = [s.pending && `待接單 ${s.pending} 單`, s.cancelled && `已取消 ${s.cancelled} 單`, s.rejected && `已拒絕 ${s.rejected} 單`].filter(Boolean);
+  $('#bill').innerHTML = `
+    <div class="shop">北寧路早餐店</div><h1>今日帳單</h1><hr>
+    ${row('帳單日期', `${bill.date}（${weekday(bill.date + 'T12:00:00+08:00')}）`)}
+    ${row('列印時間', '<b class="printedAt"></b>')}
+    ${row('營業時間', `${esc(bill.open)}–${esc(bill.close)}`)}
+    ${row('列印人', esc(bill.printedBy))}<hr>
+    ${row('有效訂單', `${s.orders} 單，${s.portions} 份`)}
+    ${row('餐點小計', money(s.subtotal))}
+    ${row('點數折抵', `${s.pointsUsed ? '−' : ''}${money(s.pointsUsed)}`)}
+    ${row('營業額', money(s.revenue), 'grand')}<hr>
+    ${paid('櫃檯現金', s.cash)}${paid('櫃檯行動支付', s.mobile)}${paid('線上訂單', s.online)}
+    <p class="note">只包含 ${clock(bill.readAt)} 以前的訂單，時間都是台北時間。${s.unpicked.orders ? `營業額裡有 ${s.unpicked.orders} 單、${money(s.unpicked.revenue)} 還沒取餐。` : ''}${left.length ? `不計入營業額：${left.join('、')}。` : ''}</p><hr>
+    ${bill.items.length ? `<h2>餐點份數</h2>${bill.items.map((i) => row(esc(i.name), `${i.qty} 份　${money(i.revenue)}`)).join('')}<hr>` : ''}
+    <h2>訂單明細</h2>
+    ${bill.orders.length ? bill.orders.map((o) => {
+      const counted = ['已接單', '製作完成', '已取餐'].includes(o.status);
+      const how = o.source === 'pos' ? `現場${esc(o.dining)}，${esc(o.payMethod)}` : '線上';
+      return `<div class="entry">${row(`<b>${clock(o.createdAt)}　${esc(o.number || '')}</b>　#${o.id}`, `<b>${counted ? money(o.total) : '不計'}</b>`)}
+        <div>${how}，${esc(o.pickupTime)} 取餐，${esc(o.status)}</div>
+        <div>${o.items.map(lineText).join('<br>')}</div>
+        ${o.remark ? `<div>備註：${esc(o.remark)}</div>` : ''}${o.pointsUsed ? `<div>點數折抵 ${money(o.pointsUsed)}</div>` : ''}</div>`;
+    }).join('') : '<p>今天還沒有訂單。</p>'}
+    <hr><div class="end">帳單結束，共列出 ${bill.orders.length} 筆訂單<br>列印 <span class="printedAt"></span></div>`;
+  setPrintedAt();
+}
+// 列印時間以伺服器時間為準；開頭和結尾都印，紙捲撕斷時看得出有沒有缺。
+function setPrintedAt() {
+  if (!bill) return;
+  const at = stamp(new Date(Date.now() + clockOffset).toISOString());
+  $$('.printedAt').forEach((el) => { el.textContent = at; });
+  rollPaper($('#bill'));
+}
+async function load() {
+  bill = await api('/api/boss/daily-bill');
+  clockOffset = new Date(bill.readAt) - Date.now();
+  render();
+}
+$('#btnPrint').onclick = async () => {
+  try { await load(); window.print(); }   // 按下列印時重新讀取，紙上才是最新的訂單
+  catch (e) { toast(e.message, 'bad'); }
+};
+window.addEventListener('beforeprint', setPrintedAt);   // 用 Ctrl+P 列印時也更新時間
+async function init() {
+  const me = await api('/api/me');
+  if (!me || me.role !== 'boss') { $('#bill').innerHTML = '<p>請先用老闆帳號登入，再回來列印帳單。</p><p><a href="/boss">前往登入</a></p>'; return; }
+  await load();
+  $('#btnPrint').disabled = false;
+  connectEvents({ order: () => load().catch(() => {}) });
+}
+init().catch((e) => { $('#bill').textContent = e.message; });
+</script>
+</body>
+</html>

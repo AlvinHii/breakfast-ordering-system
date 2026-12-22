@@ -1,27 +1,40 @@
 'use strict';
-// 北寧路早餐店系統 — PostgreSQL 版，需要 Node.js 24 以上。
+// 北寧路早餐店系統，需要 Node.js 24 以上。架設時用 npm run setup 選擇：
+// 簡單版（SQLite，只在店內用 POS 點餐）或資料庫版（PostgreSQL，可公開上線讓客人自己點）。
 
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { databaseConfig, databaseError } = require('./config');
+const { spawn } = require('child_process');
+const { SetupError, storageKind, shopFile, databaseConfig, databaseError } = require('./config');
 const { Storage } = require('./storage');
+const { SqliteStorage } = require('./storage-sqlite');
+const { isLocalNetwork, clientIp, RateLimiter } = require('./network');
 
 const PORT = process.env.PORT === undefined ? 3000 : Number(process.env.PORT);
 const PRODUCTION = process.env.NODE_ENV === 'production';
 const BASE_URL = (process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 const ROOT = __dirname;
-const DATA_FILE = path.resolve(process.env.LEGACY_DATA_FILE || path.join(ROOT, 'data.json'));
-const storage = new Storage(databaseConfig());
+const LEGACY_FILE = path.resolve(process.env.LEGACY_DATA_FILE || path.join(ROOT, 'data.json'));      // 舊 JSON 版的資料，沒有資料時從這裡搬一次
 const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || path.join(ROOT, 'uploads'));
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const MAX_BODY = 4 * 1024 * 1024;          // 4 MB（含 base64 照片）
+const MAX_BODY = 64 * 1024;                // 一般請求 64 KB
+const MAX_UPLOAD = 4 * 1024 * 1024;        // 上傳照片 4 MB（含 base64）
 const MAX_PHOTO = 2 * 1024 * 1024;         // 照片解碼後最多 2 MB
 const SESSION_MS = 7 * 24 * 3600 * 1000;   // 登入保留 7 天
 const MIN_LEAD = 15;                       // 取餐時間至少在下單後 15 分鐘
 const SLOT_MIN = 15;                       // 取餐時段容量以每 15 分鐘為一個時段
 const SLOT_CAP_MAX = 200;                  // 每個時段最多可設定的份數
+const MAX_PENDING = 5;                     // 每位顧客最多同時有幾張待接單的訂單
+const MAX_STREAMS = 20;                    // 每個帳號最多同時開幾個即時通知連線
+const MAX_QUEUE = 200;                     // 排隊處理的請求上限，超過先請對方稍後再試
+const requests = new RateLimiter(600, 60 * 1000);             // 每個來源每分鐘 600 次
+const registrations = new RateLimiter(30, 10 * 60 * 1000);    // 每個來源 10 分鐘內註冊 30 個帳號；同一個 Wi-Fi 的人會共用來源
+let simple = false;                        // 簡單版：只在店內使用，沒有顧客頁
+let lan = false;                           // 簡單版是否開放給店裡的平板
+let realPassword = false;                  // 已設定正式的老闆密碼，公開的示範密碼就停用
 
 const S = {
   PENDING: '待接單', ACCEPTED: '已接單', READY: '製作完成',
@@ -66,14 +79,17 @@ function shopState() {
 }
 
 // ───────────────────────── 資料存取 ─────────────────────────
+let storage;   // 啟動時依設定建立 PostgreSQL 或 SQLite 版
 let db;
 let dirty = false;
 let pendingEvents = null;
 let stateQueue = Promise.resolve();
+let waiting = 0;   // 正在處理與排隊中的請求數
 const nextId = (k) => ++db.seq[k];
 // 原路由只需標示變更；真正提交在整個請求成功後統一進行。
 function save() { dirty = true; }
 function withState(action) {
+  waiting++;
   const task = stateQueue.then(async () => {
     let previous;
     dirty = false;
@@ -99,7 +115,7 @@ function withState(action) {
       throw error;
     }
   });
-  stateQueue = task.catch(() => {});
+  stateQueue = task.catch(() => {}).then(() => { waiting--; });
   return task;
 }
 
@@ -124,7 +140,7 @@ function seed() {
     ...hashPassword(pw), createdAt: new Date().toISOString(),
   });
   addUser('boss', process.env.BOSS_PASSWORD || 'boss1234', '老闆', 'boss');
-  if (!PRODUCTION) addUser('demo', 'demo1234', '示範同學', 'customer');
+  if (!PRODUCTION && !simple) addUser('demo', 'demo1234', '示範同學', 'customer');
 
   const addItem = (name, price, category, desc, groups = []) => db.menu.push({
     id: nextId('menu'), name, price, category, desc, groups, photo: '', available: true,
@@ -144,13 +160,30 @@ function seed() {
   });
 }
 
-function load() {
+// 還沒有資料時，資料庫版先找簡單版的 shop.db，再找更早的 data.json；都沒有就回傳 null。
+async function importExisting(client) {
+  if (storage.kind === 'postgres' && fs.existsSync(shopFile())) {
+    const source = new SqliteStorage({ file: shopFile() });
+    await source.initialize();
+    try {
+      const state = await source.load();
+      if (state) {
+        for (const photo of source.photos()) await storage.putPhoto(client, photo.name, photo.content_type, photo.data);
+        console.log('正在搬入簡單版的資料；原檔保留不變。');
+        return state;
+      }
+    } finally { await source.close(); }
+  }
+  if (!fs.existsSync(LEGACY_FILE)) return null;
+  console.log('正在搬入舊的 data.json；原檔保留不變。');
+  try { return JSON.parse(fs.readFileSync(LEGACY_FILE, 'utf8').replace(/^\uFEFF/, '')); }
+  catch { throw new SetupError(`資料檔 ${path.basename(LEGACY_FILE)} 的內容已損壞，系統沒有更動它。請用備份檔還原後再啟動。`); }
+}
+async function load(client) {
   const firstRun = !db;
   if (firstRun) {
-    if (fs.existsSync(DATA_FILE)) {
-      db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-      console.log('正在匯入舊 data.json；原檔保留不變。');
-    } else seed();
+    db = await importExisting(client);
+    if (!db) seed();
   }
   // 舊檔的序號不可小於實際 ID，避免匯入後覆寫既有資料。
   if (!db.seq) db.seq = {};
@@ -161,7 +194,7 @@ function load() {
   if (!db.sessions) db.sessions = {};
   if (!Number.isInteger(db.settings.slotCapacity)) db.settings.slotCapacity = 0;   // 舊資料沒有時段容量，預設不限制
   for (const o of db.orders) if (!o.source) o.source = 'online';                   // 舊訂單都是線上訂單
-  if (PRODUCTION) {
+  if (realPassword) {
     // 僅替換已知公開預設密碼，既有自訂密碼不在每次部署時重設。
     for (const user of db.users.filter(user => user.role === 'boss' && checkPassword(user, 'boss1234'))) {
       Object.assign(user, hashPassword(process.env.BOSS_PASSWORD));
@@ -207,7 +240,7 @@ function sessionUser(req) {
   if (!s) return null;
   if (s.exp < Date.now()) { delete db.sessions[sid]; save(); return null; }
   const user = db.users.find((u) => u.id === s.userId) || null;
-  return disabledDemo(user) ? null : user;
+  return disabledDemo(user) || (simple && user?.role !== 'boss') ? null : user;
 }
 function startSession(res, user) {
   const sid = crypto.randomBytes(24).toString('hex');
@@ -326,10 +359,11 @@ function expireOrders() {
   if (changed) { save(); emitSlots(); }
 }
 
+const sourceOf = req => clientIp(req, !!process.env.RENDER);   // 部署在 Render 時由它設定 RENDER
 // 登入失敗太多次就暫時鎖住（防止有人一直猜密碼）
 const LOGIN_MAX = 5, LOGIN_WINDOW = 10 * 60 * 1000;
 const loginFails = new Map();
-function loginKey(req, username) { return `${req.socket.remoteAddress}|${String(username || '').toLowerCase()}`; }
+function loginKey(req, username) { return `${sourceOf(req)}|${String(username || '').toLowerCase()}`; }
 function checkLoginLock(key) {
   const f = loginFails.get(key);
   if (f && f.count >= LOGIN_MAX && Date.now() - f.first < LOGIN_WINDOW) {
@@ -375,10 +409,15 @@ function route(method, pattern, handler, auth = null) {
   routes.push({ method, re, keys, handler, auth });
 }
 
+// 只有線上版才有的功能：顧客帳號、線上下單、評價與第三方登入。簡單版一律拒絕。
+const ONLINE_ONLY = /^\/(api\/(register|orders|my|auth)|auth)(\/|$)/;
+
 // 帳號
 route('GET', '/api/me', (c) => publicUser(c.user) || null);
 
 route('POST', '/api/register', (c) => {
+  const source = sourceOf(c.req);
+  if (source && !registrations.hit(source)) fail(429, '這個網路註冊的帳號太多了，請 10 分鐘後再試');
   const username = str(c.body.username, 20, '帳號');
   if (!/^[A-Za-z0-9_]{3,20}$/.test(username)) fail(400, '帳號需為 3–20 個英數字或底線');
   const password = String(c.body.password || '');
@@ -397,6 +436,7 @@ route('POST', '/api/login', (c) => {
   const u = db.users.find((x) => x.username.toLowerCase() === String(c.body.username || '').toLowerCase());
   if (!u || disabledDemo(u) || !checkPassword(u, c.body.password)) { recordLoginFail(key); fail(401, '帳號或密碼錯誤'); }
   loginFails.delete(key);
+  if (simple && u.role !== 'boss') fail(403, '簡單版只有老闆帳號可以登入');
   startSession(c.res, u);
   return publicUser(u);
 });
@@ -462,10 +502,25 @@ function buildLines(raw, st) {
   });
 }
 
+// 重複送單防護：每張訂單由前端給一個編號。沒收到結果而再送一次時，回傳已成立的那張，不重複建立。
+function readRequestKey(raw) {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !/^[a-f0-9]{32}$/.test(raw)) fail(400, '送單編號不正確，請重新整理頁面');
+  return raw;
+}
+function sentBefore(user, requestKey) {
+  const o = requestKey && db.orders.find((x) => x.userId === user.id && x.requestKey === requestKey);
+  return o ? { ...o, repeated: true } : null;
+}
+
 // 顧客：下單、查詢、取消、評價
 route('POST', '/api/orders', (c) => {
+  const requestKey = readRequestKey(c.body.requestKey);
+  const sent = sentBefore(c.user, requestKey);
+  if (sent) return sent;
   const st = shopState();
   if (!st.canOrder) fail(400, st.reason);
+  if (db.orders.filter((o) => o.userId === c.user.id && o.status === S.PENDING).length >= MAX_PENDING) fail(429, `你有 ${MAX_PENDING} 張訂單還在等店家接單，請等店家處理後再點`);
   const lines = buildLines(c.body.items, st);
 
   // 訂單備註（選填）：換行改成空白，最多 50 字
@@ -508,7 +563,7 @@ route('POST', '/api/orders', (c) => {
     subtotal, pointsUsed: usePoints, total: subtotal - usePoints, pointsEarned: 0,
     pickupTime: toHHMM(pmin), date: st.date, status: S.PENDING, number: null,
     rejectReason: '', rated: false, createdAt: now, history: [{ status: S.PENDING, at: now }],
-    ...(requestedTime ? { requestedTime } : {}),
+    ...(requestedTime ? { requestedTime } : {}), ...(requestKey ? { requestKey } : {}),
   };
   db.orders.push(o);
   save();
@@ -554,6 +609,7 @@ route('POST', '/api/orders/:id/rate', (c) => {
 
 // 即時推播
 route('GET', '/api/events', (c) => {
+  if ([...clients].filter((cl) => cl.user.id === c.user.id).length >= MAX_STREAMS) fail(429, '這個帳號開了太多頁面，請先關掉一些');
   c.afterCommit = () => {
   if (c.req.destroyed || c.res.destroyed) return;
   c.res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -571,6 +627,9 @@ const nextNumber = (date) => 'A' + String(db.orders.filter((x) => x.date === dat
 // 櫃檯 POS：店員幫現場顧客點餐，收款後直接成立（已接單、立即產生號碼），不需選取餐時間
 const POS_PAY = ['現金', '行動支付'], POS_DINING = ['內用', '外帶'];
 route('POST', '/api/pos/orders', (c) => {
+  const requestKey = readRequestKey(c.body.requestKey);
+  const sent = sentBefore(c.user, requestKey);
+  if (sent) return sent;
   const st = shopState();
   if (st.now < toMin(st.open)) fail(400, `尚未營業，${st.open} 開始`);
   if (st.now > toMin(st.close)) fail(400, `今日已打烊（營業至 ${st.close}）`);
@@ -591,7 +650,7 @@ route('POST', '/api/pos/orders', (c) => {
     pickupTime: toHHMM(st.now), date: st.date, status: S.ACCEPTED, number: nextNumber(st.date),
     rejectReason: '', rated: false, createdAt: now,
     history: [{ status: S.PENDING, at: now }, { status: S.ACCEPTED, at: now }],
-    dining, payMethod, ...(cashReceived !== undefined ? { cashReceived } : {}),
+    dining, payMethod, ...(cashReceived !== undefined ? { cashReceived } : {}), ...(requestKey ? { requestKey } : {}),
   };
   db.orders.push(o);
   save(); emitOrder(o); emitSlots();
@@ -817,6 +876,32 @@ route('GET', '/api/boss/history', (c) => {
   };
 }, 'boss');
 
+// 老闆：今日帳單，由 /bill 頁面印成紙本保存。readAt 是讀取訂單的時間，帳單只包含這之前的訂單。
+route('GET', '/api/boss/daily-bill', (c) => {
+  const { date } = taipeiNow();
+  const orders = db.orders.filter((o) => o.date === date).sort((a, b) => a.id - b.id);
+  const sold = orders.filter((o) => ACTIVE_SALE.includes(o.status));
+  const sum = (list) => ({ orders: list.length, revenue: list.reduce((s, o) => s + o.total, 0) });
+  const pos = (method) => sum(sold.filter((o) => o.source === 'pos' && o.payMethod === method));
+  const count = (status) => orders.filter((o) => o.status === status).length;
+  const items = {};
+  for (const l of sold.flatMap((o) => o.items)) {
+    const row = items[l.name] ||= { name: l.name, qty: 0, revenue: 0 };
+    row.qty += l.qty; row.revenue += l.price * l.qty;
+  }
+  return {
+    date, readAt: new Date().toISOString(), printedBy: c.user.name, open: db.settings.open, close: db.settings.close,
+    summary: {
+      ...sum(sold), portions: sold.reduce((s, o) => s + orderPortions(o.items), 0),
+      subtotal: sold.reduce((s, o) => s + o.subtotal, 0), pointsUsed: sold.reduce((s, o) => s + o.pointsUsed, 0),
+      online: sum(sold.filter((o) => o.source !== 'pos')), cash: pos('現金'), mobile: pos('行動支付'),
+      unpicked: sum(sold.filter((o) => o.status !== S.PICKED)),
+      pending: count(S.PENDING), cancelled: count(S.CANCELLED), rejected: count(S.REJECTED),
+    },
+    items: Object.values(items).sort((a, b) => b.qty - a.qty || b.revenue - a.revenue), orders,
+  };
+}, 'boss');
+
 // ───────────────────────── 第三方登入（OAuth 2.0） ─────────────────────────
 const PROVIDERS = {
   github: {
@@ -871,7 +956,7 @@ route('GET', '/auth/:provider/callback', async (c) => {
 
 // ───────────────────────── 靜態檔案 ─────────────────────────
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
-const PAGES = { '/': 'index.html', '/boss': 'boss.html', '/shop': 'boss.html', '/pos': 'pos.html', '/style.css': 'style.css', '/common.js': 'common.js' };
+const PAGES = { '/': 'index.html', '/boss': 'boss.html', '/shop': 'boss.html', '/pos': 'pos.html', '/bill': 'bill.html', '/style.css': 'style.css', '/common.js': 'common.js' };
 
 async function serveStatic(pathname, res) {
   let file = null;
@@ -890,17 +975,24 @@ async function serveStatic(pathname, res) {
   }
   if (!file || !fs.existsSync(file)) return false;
   res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
+  if (path.extname(file) === '.html') {
+    let html = fs.readFileSync(file, 'utf8');
+    if (realPassword) html = html.replace(/^.*data-demo-hint.*\r?\n/gm, '');   // 示範密碼不能用時就不顯示
+    if (simple) html = html.replace(/^.*data-online-only.*\r?\n/gm, '');
+    res.end(html);
+    return true;
+  }
   fs.createReadStream(file).pipe(res);
   return true;
 }
 
 // ───────────────────────── 伺服器 ─────────────────────────
-function readBody(req) {
+function readBody(req, max) {
   return new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
     req.on('data', (ch) => {
       size += ch.length;
-      if (size > MAX_BODY) { reject(new HttpError(413, '資料太大')); req.destroy(); } else chunks.push(ch);
+      if (size > max) { chunks.length = 0; reject(new HttpError(413, '資料太大')); } else chunks.push(ch);
     });
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
@@ -912,13 +1004,20 @@ function sendJson(res, status, data) {
 }
 
 const server = http.createServer(async (req, res) => {
+  // 任何人都能送來格式錯誤的網址，要在這裡擋下，否則整個程式會停止。
+  if (!URL.canParse(req.url, 'http://localhost')) return sendJson(res, 400, { error: '網址格式錯誤' });
   const url = new URL(req.url, 'http://localhost');
   try {
+    if (simple && !isLocalNetwork(req.socket.remoteAddress)) fail(403, '簡單版只能在店內使用');
     if (req.method === 'GET' && url.pathname === '/healthz') {
-      await storage.pool.query('SELECT 1');
+      await storage.ping();
       return sendJson(res, 200, { status: 'ok' });
     }
+    if (simple && url.pathname === '/') { res.writeHead(302, { Location: '/pos' }); return res.end(); }
     if (req.method === 'GET' && await serveStatic(url.pathname, res)) return;
+    if (simple && ONLINE_ONLY.test(url.pathname)) fail(403, '這裡是店內點餐用的簡單版，請到櫃檯點餐');
+    const source = sourceOf(req);
+    if (source && !requests.hit(source)) fail(429, '操作太頻繁，請等一分鐘再試');
     const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
     if (!r) return sendJson(res, 404, { error: '找不到這個頁面' });
 
@@ -926,7 +1025,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET') {
       // 只接受 JSON，搭配 SameSite cookie 防止跨站偽造請求
       if (!String(req.headers['content-type'] || '').startsWith('application/json')) fail(415, '請以 JSON 送出');
-      const raw = await readBody(req);
+      const raw = await readBody(req, url.pathname === '/api/boss/upload' ? MAX_UPLOAD : MAX_BODY);
       try { body = raw ? JSON.parse(raw) : {}; } catch { fail(400, '資料格式錯誤'); }
       if (!body || typeof body !== 'object') body = {};
     }
@@ -934,6 +1033,7 @@ const server = http.createServer(async (req, res) => {
     const m = r.re.exec(url.pathname);
     r.keys.forEach((k, i) => { params[k] = m[i + 1]; });
     let c;
+    if (waiting >= MAX_QUEUE) fail(503, '現在很多人在使用，請稍後再試');
     const out = await withState(async client => {
       const user = sessionUser(req);
       if (r.auth && !user) fail(401, '請先登入');
@@ -950,6 +1050,7 @@ const server = http.createServer(async (req, res) => {
     if (res.headersSent) return res.end();
     res.removeHeader('Set-Cookie');
     const status = e instanceof HttpError ? e.status : 500;
+    if (status === 413) res.setHeader('Connection', 'close');   // 不再接收剩下的內容
     const msg = e instanceof HttpError ? e.message : '伺服器發生錯誤';
     if (url.pathname.startsWith('/auth/')) {
       res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -959,18 +1060,30 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// 點「啟動.bat」時幫忙打開瀏覽器
+function openBrowser() {
+  if (process.argv.includes('--open') && process.platform === 'win32') spawn('cmd', ['/c', 'start', '', `${BASE_URL}${simple ? '/pos' : '/'}`], { stdio: 'ignore' }).unref();
+}
+// 連接埠被占用時，確認占用的是不是這套系統自己
+const alreadyRunning = () => fetch(`http://127.0.0.1:${PORT}/healthz`, { signal: AbortSignal.timeout(3000) }).then(r => r.json()).then(r => r.status === 'ok', () => false);
+
 let expiryTimer;
 let stopping = false;
 async function start() {
+  const kind = storageKind();
+  simple = kind === 'sqlite';
+  lan = simple && process.env.LAN === 'on';
   if (PRODUCTION && (!process.env.BOSS_PASSWORD || process.env.BOSS_PASSWORD.length < 12 || process.env.BOSS_PASSWORD === 'boss1234')) {
     console.error('正式環境請設定至少 12 字元的 BOSS_PASSWORD。');
-    await storage.close();
     process.exitCode = 1;
     return;
   }
+  if (lan && (process.env.BOSS_PASSWORD || '').length < 12) throw new SetupError('要讓平板連線，請先執行 npm run setup 設定至少 12 個字的老闆密碼。');
+  realPassword = PRODUCTION || (simple && !!process.env.BOSS_PASSWORD);
+  storage = simple ? new SqliteStorage({ file: shopFile() }) : new Storage(databaseConfig());
   await storage.initialize();
   await withState(async client => {
-    load();
+    await load(client);
     // 將本機舊照片匯入，保留檔名及原檔；只在有本機檔案時執行。
     for (const name of fs.readdirSync(UPLOAD_DIR)) {
       if (!/^[a-f0-9]{24}\.(png|jpg|webp|gif)$/.test(name)) continue;
@@ -980,17 +1093,25 @@ async function start() {
     expireOrders();
   });
   if (process.argv.includes('--migrate-only')) {
-    console.log('PostgreSQL 資料表及初始資料已就緒。');
+    console.log(`資料已就緒（${storage.label}）。`);
     await storage.close();
     return;
   }
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(PORT, resolve); });
+  // 簡單版預設只有這台電腦打得開；架設時選了平板才開放給店內網路。
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(PORT, simple && !lan ? '127.0.0.1' : undefined, resolve); });
   expiryTimer = setInterval(() => withState(expireOrders).catch(e => console.error(databaseError(e))), 30000);
   expiryTimer.unref();
-  console.log('北寧路早餐店系統已啟動（PostgreSQL）');
-  console.log(`  顧客點餐： ${BASE_URL}/`);
+  console.log(`北寧路早餐店系統已啟動（${storage.label}）`);
+  if (!simple) console.log(`  顧客點餐： ${BASE_URL}/`);
+  console.log(`  櫃檯 POS： ${BASE_URL}/pos`);
   console.log(`  老闆後台： ${BASE_URL}/boss`);
-  if (process.send) process.send({ type: 'ready', port: server.address().port });
+  if (lan) {
+    // 列出這台電腦的區域網路位址，平板連店內的 Wi-Fi 就能開。
+    const addresses = Object.values(os.networkInterfaces()).flat().filter(a => a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.'));
+    for (const a of addresses) console.log(`  店裡的平板： http://${a.address}:${PORT}/pos`);
+  }
+  openBrowser();
+  if (process.send) process.send({ type: 'ready', port: server.address().port, host: server.address().address });
   // 不輸出密碼或資料庫連線字串。
 }
 async function shutdown() {
@@ -1005,7 +1126,10 @@ async function shutdown() {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 start().catch(async error => {
-  console.error(databaseError(error));
-  await storage.close().catch(() => {});
+  if (error.code === 'EADDRINUSE' && await alreadyRunning()) {
+    console.error('系統已經在執行了，請直接使用瀏覽器裡的畫面。要停止系統，請關閉另一個啟動視窗。');
+    openBrowser();
+  } else console.error(databaseError(error));
+  await storage?.close().catch(() => {});
   process.exitCode = 1;
 });

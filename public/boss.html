@@ -28,14 +28,15 @@
     <label>密碼</label><input name="password" type="password" autocomplete="current-password" required>
     <div class="err hidden" id="loginErr"></div>
     <button style="width:100%;margin-top:14px">登入</button>
-    <p class="muted">示範帳號：boss / boss1234（正式使用請設定 BOSS_PASSWORD）</p>
+    <p class="muted" data-demo-hint>示範帳號：boss / boss1234（正式使用請設定 BOSS_PASSWORD）</p>
   </form>
 
   <!-- 訂單 -->
   <section id="tab-orders" class="hidden">
     <div class="spread" style="margin-bottom:12px">
       <div class="muted" id="shopState"></div>
-      <label class="inline"><input type="checkbox" id="quickAccept"> 接受新訂單</label>
+      <div class="row"><a class="btn-link" href="/bill" target="_blank">列印今日帳單</a>
+      <label class="inline" style="margin:0"><input type="checkbox" id="quickAccept"> 接受新訂單</label></div>
     </div>
     <div class="cols">
       <div class="col"><h3>待接單 <span class="count" id="cPending">0</span></h3><div id="lPending"></div></div>
@@ -153,7 +154,9 @@ async function init() {
   }
   $('#loginBox').classList.add('hidden');
   $('#nav').classList.remove('hidden');
-  $('#userbox').innerHTML = `<span>${esc(me.name)}</span><a href="/pos" style="color:#fff">櫃檯 POS</a><a href="/" style="color:#fff">顧客頁</a><button id="btnLogout">登出</button>`;
+  const links = ['<a href="/pos" style="color:#fff">櫃檯 POS</a>'];
+  links.push('<a href="/" style="color:#fff">顧客頁</a>');   // data-online-only：簡單版沒有顧客頁，伺服器會拿掉這一行
+  $('#userbox').innerHTML = `<span>${esc(me.name)}</span>${links.join('')}<button id="btnLogout">登出</button>`;
   $('#btnLogout').onclick = async () => { await api('/api/logout', { method: 'POST', body: {} }); location.reload(); };
   askNotifyPermission();
   await Promise.all([loadOrders(), loadMenu(), loadSettings()]);

@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { Pool } = require('pg');
+const { SetupError } = require('./config');
 
 // SQL 識別字只取自固定定義；使用者輸入一律使用 $1 等參數。
 const tables = {
@@ -27,6 +27,7 @@ const tables = {
     ['created_at', 'createdAt'], ['history', 'history', 'json'], ['remark', 'remark'],
     ['requested_time', 'requestedTime', 'optional'], ['source', 'source'], ['dining', 'dining', 'optional'],
     ['pay_method', 'payMethod', 'optional'], ['cash_received', 'cashReceived', 'optional'],
+    ['request_key', 'requestKey', 'optional'],
   ],
   ratings: [
     ['id', 'id'], ['order_id', 'orderId'], ['user_id', 'userId'], ['ref', 'ref'],
@@ -40,13 +41,16 @@ function records(state, table) {
 }
 class Storage {
   constructor({ connectionString, schema = 'breakfast_shop' }) {
-    if (!/^[a-z][a-z0-9_]{0,62}$/.test(schema)) throw new Error('DB_SCHEMA 格式不正確');
+    if (!/^[a-z][a-z0-9_]{0,62}$/.test(schema)) throw new SetupError('DB_SCHEMA 格式不正確');
     let url;
     try { url = new URL(connectionString); }
-    catch { throw new Error('DATABASE_URL 格式不正確，請填入完整 PostgreSQL 網址'); }
-    if (!['postgres:', 'postgresql:'].includes(url.protocol)) throw new Error('DATABASE_URL 必須是 PostgreSQL 網址');
+    catch { throw new SetupError('DATABASE_URL 格式不正確，請填入完整 PostgreSQL 網址'); }
+    if (!['postgres:', 'postgresql:'].includes(url.protocol)) throw new SetupError('DATABASE_URL 必須是 PostgreSQL 網址');
     // 雲端連線維持 TLS 憑證驗證。
     if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(url.hostname)) url.searchParams.set('sslmode', 'verify-full');
+    const { Pool } = require('pg');   // 簡單版用不到，選資料庫版才需要 npm ci 安裝
+    this.kind = 'postgres';
+    this.label = 'PostgreSQL';
     this.schema = schema;
     this.pool = new Pool({ connectionString: url.toString(), max: 3, connectionTimeoutMillis: 15000, idleTimeoutMillis: 30000 });
     this.pool.on('error', error => console.error('PostgreSQL 閒置連線中斷：', error.code || 'CONNECTION_ERROR'));
@@ -73,8 +77,8 @@ class Storage {
       await client.query(`CREATE SCHEMA IF NOT EXISTS "${this.schema}"`);
       await client.query(fs.readFileSync(path.join(__dirname, 'database', 'schema.sql'), 'utf8'));
       const { rows } = await client.query("SELECT value FROM system_state WHERE key = 'schema_version'");
-      if (rows.length && ![1, 2, 3, 4].includes(rows[0].value)) throw new Error('資料庫版本不相容');
-      await client.query("INSERT INTO system_state(key, value) VALUES ('schema_version', '4') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value");
+      if (rows.length && ![1, 2, 3, 4, 5].includes(rows[0].value)) throw new Error('資料庫版本不相容');
+      await client.query("INSERT INTO system_state(key, value) VALUES ('schema_version', '5') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value");
     });
   }
   async load(client) {
@@ -127,6 +131,7 @@ class Storage {
     await client.query(`INSERT INTO system_state(key, value) VALUES ('seq',$1::jsonb), ('initialized','true')
       ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, [JSON.stringify(state.seq)]);
   }
+  async ping() { await this.pool.query('SELECT 1'); }
   async close() { await this.pool.end(); }
   async putPhoto(client, name, contentType, data) {
     await client.query('INSERT INTO photos(name, content_type, data) VALUES ($1,$2,$3) ON CONFLICT(name) DO NOTHING', [name, contentType, data]);
@@ -136,4 +141,4 @@ class Storage {
     return rows[0] || null;
   }
 }
-module.exports = { Storage };
+module.exports = { Storage, tables, records };

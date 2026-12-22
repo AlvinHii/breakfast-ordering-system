@@ -7,12 +7,24 @@ const money = (n) => `$${n}`;
 async function api(path, { method = 'GET', body } = {}) {
   const opt = { method, headers: {} };
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
-  const r = await fetch(path, opt);
+  let r;
+  try { r = await fetch(path, opt); }
+  catch { throw Object.assign(new Error('連線中斷，請確認網路後再試一次'), { unsure: true }); }
   let data = null;
   try { data = await r.json(); } catch (_) { /* 無內容 */ }
-  if (!r.ok) throw new Error((data && data.error) || `發生錯誤（${r.status}）`);
+  if (!r.ok) throw Object.assign(new Error((data && data.error) || `發生錯誤（${r.status}）`), { unsure: r.status >= 500 && !(data && data.error) });
   return data;
 }
+
+// 重複送單防護：同樣內容再送一次時用同一個編號，伺服器就認得是同一張；內容改了或已經成立才換新的編號。
+let sending = null;
+function requestKeyFor(content) {
+  const text = JSON.stringify(content);
+  if (!sending || sending.text !== text) sending = { text, key: Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('') };
+  return sending.key;
+}
+function orderSent() { sending = null; }
+const UNSURE = '連線中斷，還不確定訂單有沒有送出。請直接再按一次，不會重複下單。';
 
 function toast(msg, type = '') {
   let box = $('#toasts');
@@ -72,6 +84,14 @@ function calcChoices(groups, picked = {}) {
     parts.push(chosen.map((c) => c.label + (c.price ? `+${c.price}` : '')).join('、'));
   }
   return { extra, note: parts.join('、') };
+}
+
+// 出單機的熱感紙：寬 80mm，長度依內容決定，印完不會多出一大段空白
+function rollPaper(el) {
+  let style = $('#rollPaper');
+  if (!style) { style = document.createElement('style'); style.id = 'rollPaper'; document.head.appendChild(style); }
+  const mm = Math.max(90, Math.ceil(el.getBoundingClientRect().height * 25.4 / 96) + 2);
+  style.textContent = `@page { size: 80mm ${mm}mm; margin: 0; }`;
 }
 
 // 即時推播連線（Server-Sent Events），斷線會自動重連

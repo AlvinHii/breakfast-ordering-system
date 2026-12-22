@@ -70,6 +70,9 @@ button.secondary { background: var(--color-card); color: var(--color-secondary);
 button.secondary:hover { background: var(--color-yolk-soft); }
 button.link { background: none; color: var(--color-muted-fg); min-height: 0; padding: 4px 6px; font-weight: 500; text-decoration: underline; border: 0; }
 button.link:hover { color: var(--color-danger); }
+/* 外觀和次要按鈕相同的連結 */
+.btn-link { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 20px; border: 2px solid var(--color-secondary); border-radius: 10px; background: var(--color-card); color: var(--color-secondary); font-weight: 700; text-decoration: none; }
+.btn-link:hover { background: var(--color-yolk-soft); }
 button.danger { background: var(--color-danger); }
 button.danger:hover { background: #991B1B; }
 button.ok { background: var(--color-fresh); }
@@ -108,38 +111,34 @@ header.top nav button.on { background: #fff; color: var(--color-primary); border
 @media (max-width: 820px) { .layout { grid-template-columns: 1fr; } }
 
 /* ---------- 菜單 ----------
-   照店裡的紙本點菜單排：整張一塊，分類底下一行一道，品名用點線連到價格。
-   有上傳照片的餐點在左邊放小圖，沒有照片就不留空位。 */
+   一道餐點一張卡片，照片在上面；沒有上傳照片就放品名的第一個字。 */
 .catnav { position: sticky; top: 66px; z-index: 5; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; padding: 6px 0; background: var(--color-bg); }
 .catnav::-webkit-scrollbar { display: none; }
 .catnav button { flex: 0 0 auto; padding: 6px 14px; background: transparent; color: var(--color-secondary); }
 .catnav button:hover { background: var(--color-surface-2); }
-.sheet { background: var(--color-card); border: 1px solid var(--color-border); border-radius: var(--radius); padding: 4px 20px 16px; }
-.sheet section { scroll-margin-top: 128px; }
-.cat { margin: 24px 0 4px; font-family: var(--font-heading); font-size: 1.25rem; font-weight: 400; color: var(--color-secondary); }
-.sheet .cat { padding-bottom: 6px; border-bottom: 2px solid var(--color-secondary); }
-.sheet section:first-child .cat { margin-top: 14px; }
-.mlist { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; }
-.mi { display: flex; align-items: flex-start; gap: 12px; min-height: 48px; padding: 10px 0; border: 0; border-radius: 0; background: none; color: var(--color-fg); font-weight: 400; text-align: left; }
-.mi:hover { background: var(--color-bg); }
-.mi:active { transform: none; background: var(--color-surface-2); }
-.mi .ph { flex: 0 0 auto; width: 64px; height: 64px; object-fit: cover; border-radius: var(--radius-sm); }
-.mi .txt { flex: 1; min-width: 0; }
-.mi .top { display: flex; align-items: baseline; gap: 8px; }
-.mi .name { font-weight: 700; font-size: 1.0625rem; }
-.mi .dots { flex: 1; min-width: 12px; border-bottom: 2px dotted #D9C3A0; }
-.mi .sub { display: block; }
+#menu section { scroll-margin-top: 128px; }
+.cat { margin: 24px 0 12px; font-family: var(--font-heading); font-size: 1.25rem; font-weight: 400; color: var(--color-secondary); }
+#menu section:first-child .cat { margin-top: 8px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; }
+.card { position: relative; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 0; overflow: hidden; border: 1px solid var(--color-border); border-radius: var(--radius); background: var(--color-card); color: var(--color-fg); font-weight: 400; text-align: left; }
+.card:hover { background: var(--color-card); border-color: var(--color-yolk); }
+.card:active { transform: scale(.98); }
+.card .ph { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; }
+.card .ph-char { display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, var(--color-yolk-soft), var(--color-primary-soft)); color: var(--color-secondary); font-family: var(--font-heading); font-size: 2.4rem; }
+.card .body { display: block; padding: 12px 14px 14px; }
+.card .spread { align-items: baseline; }
+.card .name { font-weight: 700; font-size: 1.0625rem; }
+.card .sub { display: block; }
+.card .badge { position: absolute; top: 10px; left: 10px; z-index: 1; }   /* 售完時照片半透明，標籤要疊在照片上面 */
 .price { color: var(--color-primary); font-family: var(--font-num); font-weight: 800; font-variant-numeric: tabular-nums; }
-.mi .price { font-size: 1.0625rem; }
 .badge { flex: 0 0 auto; background: var(--color-yolk); color: var(--color-fg); font-size: .75rem; font-weight: 700; line-height: 1.5; padding: 1px 7px; border-radius: 4px; }
 .badge.badge-sold { background: var(--color-fg); color: #fff; }
 .stars { color: var(--color-yolk); letter-spacing: 1px; }
 /* 今日售完：照片變灰、價格刪除線，仍可點開看評價 */
-.mi.sold-out .ph { filter: grayscale(1); opacity: .55; }
-.mi.sold-out .name, .mi.sold-out .price { color: var(--color-muted-fg); }
-.mi.sold-out .price { text-decoration: line-through; }
+.card.sold-out .ph { filter: grayscale(1); opacity: .55; }
+.card.sold-out .name, .card.sold-out .price { color: var(--color-muted-fg); }
+.card.sold-out .price { text-decoration: line-through; }
 .ph-empty { display: flex; align-items: center; justify-content: center; background: var(--color-surface-2); color: var(--color-muted-fg); }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; }
 
 /* ---------- 側欄 / 面板 ---------- */
 .panel { background: var(--color-card); border: 1px solid var(--color-border); border-radius: var(--radius); padding: 20px; }
@@ -224,15 +223,15 @@ td .ph { width: 52px; height: 40px; object-fit: cover; border-radius: 6px; font-
 .toast.bad { background: var(--color-danger); }
 .toast.out { opacity: 0; transform: translateY(8px); }
 
-/* ---------- 手機：單欄菜單＋底部購物車列 ---------- */
+/* ---------- 手機：兩欄菜單＋底部購物車列 ---------- */
 #cartBar { display: none; }
 @media (max-width: 820px) {
   /* 顧客頁的頁首在手機上跟著捲走，把空間留給菜單；分類列固定在最上面 */
   body.shop header.top { position: static; }
   .catnav { top: 0; }
-  .sheet { padding: 0 14px 12px; }
-  .sheet section { scroll-margin-top: 60px; }
-  .mlist { grid-template-columns: 1fr; }
+  #menu section { scroll-margin-top: 60px; }
+  #menu .grid { grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  .card .body { padding: 10px 12px 12px; }
   .banner { width: calc(100% - 24px); margin-top: 12px; }
   aside .panel { position: static; }
   #cartBar { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 20; width: auto; min-height: 52px; padding: 12px 20px; border-radius: var(--radius); box-shadow: var(--shadow-float); justify-content: space-between; align-items: center; }
