@@ -52,7 +52,7 @@ npm start
 - 以前用 JSON 檔的版本：啟動時若還沒有資料，會自動把 `data.json` 和 `uploads/` 搬進來一次，原檔保留。
 - 資料庫版：首次啟動在 PostgreSQL 建立獨立的 `breakfast_shop` schema，沒有舊資料才建立示範資料。已初始化就不重複匯入，刪除本機的舊檔不會清空資料庫。
 - `.env` 僅供本機使用，不提交 GitHub。組員可從範本建立自己的設定；部署時在主機設定環境變數。請勿將含密碼的網址貼入原始碼、HackMD 或 commit。
-- 舊版 PostgreSQL 會自動升級：v2 新增售完日期及訂單備註欄位，v3 新增照片資料表，v4 新增時段容量欄位（預設 0＝不限制）、訂單原選取餐時間欄位，以及櫃檯 POS 的來源、內用外帶、付款方式與收款欄位，保留舊帳號、點數與訂單。詳見 [DATABASE.md](DATABASE.md)。
+- 舊版 PostgreSQL 會自動升級：v2 新增售完日期及訂單備註欄位，v3 新增照片資料表，v4 新增時段容量欄位（預設 0＝不限制）、訂單原選取餐時間欄位，以及櫃檯 POS 的來源、內用外帶、付款方式與收款欄位，v5 新增送單編號，保留舊帳號、點數與訂單。詳見 [DATABASE.md](DATABASE.md)。
 - 換埠號：`$env:PORT="3001"; node server.js`
 - 設定老闆密碼：`npm run setup`。在第一次啟動、或原本還在用示範密碼時套用；已經改過的密碼不會被換掉。
 - 為了方便測試，預設營業時間是 06:00–21:00，可以在後台「設定」改成實際時間。
@@ -82,6 +82,7 @@ npm start
 | 故事 US-23　櫃檯 POS 點餐（Iteration 3） | 沒有實體 POS 機，用網頁模擬平板收銀：大按鈕點餐、客製選項、內用／外帶、現金數字鍵盤自動找零或行動支付（模擬），收款後直接進製作清單並取號、顯示可列印收據；現場單算進時段份數與統計（另列線上／現場），不發點數 | /pos |
 | 故事 US-24　選擇儲存方式（Iteration 3） | 「安裝.bat」或 `npm run setup` 選簡單版（SQLite，只在店內使用）或資料庫版（PostgreSQL）；訂單規則與畫面共用一套程式 | 架設時 |
 | 故事 US-25　列印今日帳單（Iteration 3） | 用出單機的 80mm 熱感紙列印：帳單日期、列印時間（到秒）、營業額、現金／行動支付／線上金額、餐點份數與每筆訂單；長度依內容決定 | 後台 → 訂單、POS → 今日現場單、/bill |
+| 故事 US-26　重複送單防護（Iteration 3） | 送出時斷線可以直接再按一次，只會有一張訂單，點數與份數也只算一次；櫃檯 POS 相同 | 顧客頁 → 送出訂單、POS → 確認收款 |
 | 進階 5　第三方登入 | GitHub、Google OAuth 2.0（需要設定，見下方） | 登入對話框 |
 | 故事：會員點數（陳科宇） | 每 30 元 1 點（後台可改），取餐後入帳。點數可折抵，1 點 = 1 元。取消訂單會退回用掉的點數，並扣回這筆訂單得到的點數 | 購物車、我的訂單 |
 
@@ -164,7 +165,7 @@ node server.js
 | GET | /healthz | — | 服務健康檢查 |
 | GET | /api/menu | — | 菜單、套餐、營業狀態（含今日各時段已訂份數）、評分摘要、本月熱門 |
 | GET | /api/ratings/:ref | — | 某餐點的評論（ref 例如 `item:4`） |
-| POST | /api/orders | 顧客 | 下單 `{items:[{type:'item',ref,qty,choices:{冰塊:['少冰']}} 或 {type:'combo',ref,qty,parts:[{...},{...}]}], pickupTime, usePoints, remark, requestedTime}`；`requestedTime` 只在額滿順延時附上。時段額滿回 409 |
+| POST | /api/orders | 顧客 | 下單 `{items:[{type:'item',ref,qty,choices:{冰塊:['少冰']}} 或 {type:'combo',ref,qty,parts:[{...},{...}]}], pickupTime, usePoints, remark, requestedTime, requestKey}`；`requestedTime` 只在額滿順延時附上。時段額滿回 409。`requestKey`（選填）是送單編號，同一張再送回 200 與原訂單 |
 | GET | /api/my/orders | 顧客 | 我的訂單 |
 | POST | /api/orders/:id/cancel | 顧客 | 取消（限待接單） |
 | POST | /api/orders/:id/rate | 顧客 | 評價 `{ratings:[{ref,stars,comment}]}` |
@@ -178,7 +179,7 @@ node server.js
 | GET | /api/boss/history?from=YYYY-MM-DD&to=YYYY-MM-DD | 老闆 | 歷史訂單與營收報表（區間最多 366 天，明細最多 500 筆） |
 | GET | /api/boss/daily-bill | 老闆 | 今日帳單（當日摘要、餐點份數、訂單明細、讀取時間） |
 | POST | /api/boss/menu/:id/soldout | 老闆 | 標記或取消今日售完 `{soldOut: true/false}` |
-| POST | /api/pos/orders | 老闆 | 櫃檯現場點餐 `{items, remark, dining:'內用'\|'外帶', payMethod:'現金'\|'行動支付', cashReceived}`，直接已接單並取號 |
+| POST | /api/pos/orders | 老闆 | 櫃檯現場點餐 `{items, remark, dining:'內用'\|'外帶', payMethod:'現金'\|'行動支付', cashReceived, requestKey}`，直接已接單並取號 |
 
 ## 驗證與部署範圍
 
