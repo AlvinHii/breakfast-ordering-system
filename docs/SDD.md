@@ -333,7 +333,7 @@ sequenceDiagram
 
 #### UI-01 登入與註冊
 
-以示範帳號畫面為例：帳號密碼登入、切換註冊，下方為 GitHub／Google 登入（未設定時停用）。
+以示範帳號畫面為例：帳號密碼登入、切換註冊，下方為 GitHub／Google 登入（未設定時停用）。示範帳號提示只在本機顯示，正式環境不會出現。
 
 <img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-01-login.jpg" alt="登入與註冊對話框">
 
@@ -1151,7 +1151,7 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
 | PostgreSQL 整合 | commit 2bd4de9；保留歷史報表、今日售完、再點一次、訂單備註 |
 | 照片保存與正式部署保護 | commit d3401aa |
 | 菜單擴充工具與 OAuth 設定說明 | commit 72f75d9；菜單擴充為 20 道單品、4 個套餐 |
-| 自動化整合測試 | `npm test` 16 項通過（1 個主測試＋15 個子測試），使用隔離的 PostgreSQL 測試 schema |
+| 自動化整合測試 | `npm test` 17 項通過（1 個主測試＋16 個子測試），使用隔離的 PostgreSQL 測試 schema |
 | 取餐時段容量（Iteration 3） | 設定上限與權限、額滿回 409 並告知最近可取餐時間、順延訂單保留原選時間且重啟後仍在、原選時間不合法回 400、取消釋放名額、兩張訂單同時搶最後 1 份只有一張成功、重啟後設定保留、v3→v4 升級預設不限制 |
 | 櫃檯 POS（Iteration 3） | 顧客帳號 403；收款不足、未選內用外帶、不支援的付款方式 400；伺服器重新計價（送 price:1 仍以菜單價計）；現金單直接已接單並取號、記錄收款；套餐行動支付單；時段份數增加；顧客的我的訂單看不到現場單；走完製作流程不發點數；統計 bySource；重啟後欄位仍在；v1 升級後舊訂單 source 為 online |
 | 畫面檢查（Iteration 3） | 以瀏覽器自動走完顧客下單、老闆接單、額滿順延、POS 現金與行動支付結帳，過程沒有程式錯誤；顧客頁與後台檢查電腦與手機寬度，POS 檢查 1280×800、800×1280、390×844 |

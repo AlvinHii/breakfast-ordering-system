@@ -890,6 +890,11 @@ async function serveStatic(pathname, res) {
   }
   if (!file || !fs.existsSync(file)) return false;
   res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
+  if (PRODUCTION && path.extname(file) === '.html') {
+    // 示範帳號在正式環境不能登入，登入畫面就不顯示。
+    res.end(fs.readFileSync(file, 'utf8').replace(/^.*data-demo-hint.*\r?\n/gm, ''));
+    return true;
+  }
   fs.createReadStream(file).pipe(res);
   return true;
 }

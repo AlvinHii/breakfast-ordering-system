@@ -249,6 +249,25 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.match(response.headers.get('set-cookie'), /; Secure/);
     await stop(production);
   });
+  await t.test('login pages show demo accounts locally but never in production', async () => {
+    const page = async (instance, route) => {
+      const response = await fetch(instance.url + route);
+      assert.equal(response.status, 200);
+      return response.text();
+    };
+    const hint = /示範帳號|demo1234|boss1234/;
+    assert.match(await page(app, '/'), hint);
+    assert.match(await page(app, '/boss'), hint);
+    const production = await start(importedSchema, path.join(scratch, 'absent.json'), {
+      NODE_ENV: 'production', BOSS_PASSWORD: 'ProductionTestPassword1234', RENDER_EXTERNAL_URL: 'https://test.example',
+    });
+    for (const route of ['/', '/boss', '/shop', '/pos']) {
+      const html = await page(production, route);
+      assert.doesNotMatch(html, hint, route);
+      assert.match(html, /name="password"[\s\S]*<\/form>[\s\S]*<\/html>/, `${route} 仍要有完整的登入表單`);
+    }
+    await stop(production);
+  });
   await t.test('pickup slot capacity blocks full 15-minute slots, frees cancelled portions and survives restart', async () => {
     const settings = { open: '00:00', close: '23:59', accepting: true, pointRate: 30 };
     await api('/api/boss/settings', { cookie: boss, method: 'PUT', body: { ...settings, slotCapacity: 201 }, status: 400 });

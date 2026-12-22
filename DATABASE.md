@@ -11,7 +11,7 @@
 | v3 | `photos` 表，照片改存資料庫 | 自動匯入本機 `uploads/` 的舊照片 |
 | v4 | `settings.slot_capacity`（時段容量，0–200）、`orders.requested_time`（順延前的原選時間）；櫃檯 POS 用的 `orders.source`、`dining`、`pay_method`、`cash_received` | 容量 0（不限制）、來源 `online`、其餘空值 |
 
-v3 起正式環境停用預設 demo 登入、替換老闆的公開預設密碼，並設定 HTTPS Secure cookie。
+v3 起正式環境停用預設 demo 登入（登入畫面也不顯示示範帳號）、替換老闆的公開預設密碼，並設定 HTTPS Secure cookie。
 
 ## 架構
 
