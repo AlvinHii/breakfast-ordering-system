@@ -27,6 +27,7 @@ const tables = {
     ['created_at', 'createdAt'], ['history', 'history', 'json'], ['remark', 'remark'],
     ['requested_time', 'requestedTime', 'optional'], ['source', 'source'], ['dining', 'dining', 'optional'],
     ['pay_method', 'payMethod', 'optional'], ['cash_received', 'cashReceived', 'optional'],
+    ['request_key', 'requestKey', 'optional'],
   ],
   ratings: [
     ['id', 'id'], ['order_id', 'orderId'], ['user_id', 'userId'], ['ref', 'ref'],
@@ -76,8 +77,8 @@ class Storage {
       await client.query(`CREATE SCHEMA IF NOT EXISTS "${this.schema}"`);
       await client.query(fs.readFileSync(path.join(__dirname, 'database', 'schema.sql'), 'utf8'));
       const { rows } = await client.query("SELECT value FROM system_state WHERE key = 'schema_version'");
-      if (rows.length && ![1, 2, 3, 4].includes(rows[0].value)) throw new Error('資料庫版本不相容');
-      await client.query("INSERT INTO system_state(key, value) VALUES ('schema_version', '4') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value");
+      if (rows.length && ![1, 2, 3, 4, 5].includes(rows[0].value)) throw new Error('資料庫版本不相容');
+      await client.query("INSERT INTO system_state(key, value) VALUES ('schema_version', '5') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value");
     });
   }
   async load(client) {

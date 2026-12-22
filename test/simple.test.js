@@ -112,6 +112,17 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     assert.deepEqual(orders.map(o => o.value.number).sort(), ['A02', 'A03', 'A04']);
   });
 
+  await t.test('confirming the same counter payment twice keeps one order', async () => {
+    const count = async () => (await api('/api/boss/orders', { cookie: boss })).value.length;
+    const before = await count();
+    const requestKey = '12'.repeat(16);
+    await api('/api/pos/orders', { cookie: boss, body: counter({ requestKey, cashReceived: 1 }), status: 400 });
+    const first = (await api('/api/pos/orders', { cookie: boss, body: counter({ requestKey }), status: 201 })).value;   // 收款不足被退回後，同一張可以再送
+    const again = (await api('/api/pos/orders', { cookie: boss, body: counter({ requestKey, cashReceived: 500 }) })).value;
+    assert.deepEqual([again.id, again.number, again.cashReceived, again.repeated], [first.id, first.number, 100, true]);
+    assert.equal(await count(), before + 1);
+  });
+
   await t.test('a rejected request leaves the file untouched', async () => {
     const before = fs.readFileSync(dataFile);
     await api('/api/pos/orders', { cookie: boss, body: counter({ cashReceived: 1 }), status: 400 });

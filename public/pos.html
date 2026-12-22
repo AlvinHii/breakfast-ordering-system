@@ -397,14 +397,17 @@ document.addEventListener('keydown', (e) => {   // 電腦鍵盤也能輸入收�
 $('#btnConfirm').onclick = async () => {
   const btn = $('#btnConfirm'); btn.disabled = true;
   try {
+    const items = ticket.map(({ type, ref, choices, parts, qty }) => ({ type, ref, choices, parts, qty })), remark = $('#remark').value.trim();
     const o = await api('/api/pos/orders', { method: 'POST', body: {
-      items: ticket.map(({ type, ref, choices, parts, qty }) => ({ type, ref, choices, parts, qty })),
-      dining, payMethod: pay, cashReceived: pay === '現金' ? Number(cash || 0) : undefined, remark: $('#remark').value.trim(),
+      requestKey: requestKeyFor([items, dining, remark]), items, dining, remark,
+      payMethod: pay, cashReceived: pay === '現金' ? Number(cash || 0) : undefined,
     } });
+    orderSent();
     $('#dlgPay').close();
+    if (o.repeated) toast('這張單剛才已經成立，沒有重複開單', 'ok');
     newTicket();   // 已經成立就清空，收據視窗不管怎麼關都不會重複開單
     showReceipt(o);
-  } catch (err) { $('#payErr').textContent = err.message; $('#payErr').classList.remove('hidden'); }
+  } catch (err) { $('#payErr').textContent = err.unsure ? UNSURE : err.message; $('#payErr').classList.remove('hidden'); }
   finally { btn.disabled = false; }
 };
 

@@ -75,3 +75,7 @@ DO $$ BEGIN
     ALTER TABLE settings ADD CONSTRAINT settings_slot_capacity_range CHECK (slot_capacity BETWEEN 0 AND 200);
   END IF;
 END $$;
+
+-- v5：重複送單防護。request_key 是前端為每張訂單產生的編號，同一人用同一個編號再送時不會建立第二張。
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS request_key TEXT CHECK (request_key IS NULL OR request_key ~ '^[a-f0-9]{32}$');
+CREATE UNIQUE INDEX IF NOT EXISTS orders_request_key ON orders(user_id, request_key);

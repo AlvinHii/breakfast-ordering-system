@@ -33,9 +33,10 @@ CREATE TABLE IF NOT EXISTS orders (
   created_at TEXT NOT NULL, history TEXT NOT NULL CHECK (json_type(history) = 'array'), remark TEXT NOT NULL DEFAULT '',
   requested_time TEXT, source TEXT NOT NULL DEFAULT 'online' CHECK (source IN ('online', 'pos')),
   dining TEXT CHECK (dining IN ('內用', '外帶')), pay_method TEXT CHECK (pay_method IN ('現金', '行動支付')),
-  cash_received INTEGER CHECK (cash_received >= 0),
+  cash_received INTEGER CHECK (cash_received >= 0), request_key TEXT,
   CHECK (total = subtotal - points_used), UNIQUE (order_date, number)
 ) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS orders_request_key ON orders(user_id, request_key);
 CREATE TABLE IF NOT EXISTS ratings (
   id INTEGER PRIMARY KEY CHECK (id > 0), order_id INTEGER NOT NULL REFERENCES orders(id), user_id INTEGER NOT NULL REFERENCES users(id),
   ref TEXT NOT NULL, stars INTEGER NOT NULL CHECK (stars BETWEEN 0 AND 5), comment TEXT NOT NULL, created_at TEXT NOT NULL,

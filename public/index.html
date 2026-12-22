@@ -307,17 +307,19 @@ $('#cOk').onclick = async () => {
   $('#cOk').disabled = true;
   askNotifyPermission();
   try {
-    await api('/api/orders', { method: 'POST', body: { items: cart.map(({ type, ref, choices, parts, qty }) => ({ type, ref, choices, parts, qty })), pickupTime: pickChoice().shift || $('#pickSel').value, requestedTime: pickChoice().shift ? pickChoice().time : undefined, usePoints: usedPoints(), remark: remark.trim() } });
+    const items = cart.map(({ type, ref, choices, parts, qty }) => ({ type, ref, choices, parts, qty }));
+    const o = await api('/api/orders', { method: 'POST', body: { requestKey: requestKeyFor([items, remark.trim()]), items, pickupTime: pickChoice().shift || $('#pickSel').value, requestedTime: pickChoice().shift ? pickChoice().time : undefined, usePoints: usedPoints(), remark: remark.trim() } });
+    orderSent();
     cart = []; remark = '';
     $('#dlgConfirm').close();
-    toast('訂購成功！等待店家接單', 'ok');
+    toast(o.repeated ? '這張訂單剛才已經送出，沒有重複下單' : '訂購成功！等待店家接單', 'ok');
     await loadOrders();
     show('orders');
     renderCart();
   } catch (e) {
     $('#dlgConfirm').close();
-    cartError(e.message);
-    loadMenu().then(renderCart);
+    await loadMenu().then(renderCart).catch(() => {});   // 先更新名額，再顯示原因，訊息才不會被重畫蓋掉
+    cartError(e.unsure ? UNSURE : e.message);
   } finally { $('#cOk').disabled = false; }
 };
 

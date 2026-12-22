@@ -225,7 +225,7 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.equal(orders[0].remark, '');
     assert.ok(orders.every(order => order.source === 'online'));
     const version = await imported.pool.query(`SELECT value FROM "${importedSchema}".system_state WHERE key='schema_version'`);
-    assert.equal(version.rows[0].value, 4);
+    assert.equal(version.rows[0].value, 5);
     assert.equal((await imported.pool.query(`SELECT slot_capacity FROM "${importedSchema}".settings`)).rows[0].slot_capacity, 0);
     await stop(upgraded);
   });
@@ -375,6 +375,36 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.equal(bill.summary.subtotal - bill.summary.pointsUsed, bill.summary.revenue);
     assert.equal(bill.summary.cash.revenue + bill.summary.mobile.revenue, stats.bySource.pos.revenue);
     assert.equal(bill.items.reduce((sum, item) => sum + item.revenue, 0), bill.summary.subtotal);
+  });
+  await t.test('sending the same order again returns the first one instead of ordering twice', async () => {
+    const repeatCustomer = (await api('/api/register', { body: { username: 'repeat1', password: 'repeat1234', name: '重送同學' } })).cookie;
+    const otherCustomer = (await api('/api/register', { body: { username: 'repeat2', password: 'repeat1234', name: '另一位同學' } })).cookie;
+    await storage.pool.query(`UPDATE "${schema}".users SET points = 10 WHERE username = 'repeat1'`);
+    const requestKey = 'ab'.repeat(16);
+    const body = { ...orderBody, items: [{ ...orderBody.items[0], qty: 4 }], pickupTime: '13:00', usePoints: 6, requestKey };
+    const send = (cookie = repeatCustomer, changes = {}) => fetch(app.url + '/api/orders', { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, ...changes }) });
+    // 連按兩次：同時送達，只建立一張；時段上限 4 份，算兩次就會額滿。
+    const both = await Promise.all([send(), send()]);
+    assert.deepEqual(both.map(r => r.status).sort(), [200, 201]);
+    const [first, second] = await Promise.all(both.map(r => r.json()));
+    assert.equal(first.id, second.id);
+    assert.deepEqual([first.repeated, second.repeated].filter(Boolean), [true]);
+    assert.equal((await api('/api/me', { cookie: repeatCustomer })).value.points, 4, '點數只扣一次');
+    assert.equal((await api('/api/menu')).value.shop.slotLoad['13:00'], 4);
+    // 沒收到結果、過一陣子才再送：伺服器重啟或老闆已接單都認得
+    await stop(app);
+    app = await start();
+    await api(`/api/boss/orders/${first.id}/accept`, { cookie: boss, body: {} });
+    const late = await send(repeatCustomer, { pickupTime: '13:20' });
+    assert.equal(late.status, 200);
+    assert.equal((await late.json()).pickupTime, '13:00');
+    assert.equal((await api('/api/my/orders', { cookie: repeatCustomer })).value.length, 1);
+    // 別人剛好用同一個編號，不可看到或擋到對方的訂單
+    const other = await send(otherCustomer, { pickupTime: '13:30', usePoints: 0 });
+    assert.equal(other.status, 201);
+    assert.notEqual((await other.json()).id, first.id);
+    assert.equal((await send(repeatCustomer, { pickupTime: '13:45', usePoints: 0, requestKey: 'cd'.repeat(16) })).status, 201, '新的一張照樣可以點');
+    for (const bad of ['short', 'x'.repeat(32), ['ab'.repeat(16)], 5]) assert.equal((await send(repeatCustomer, { requestKey: bad })).status, 400);
   });
   await t.test('data from the simple version moves into PostgreSQL with photos and POS orders', async () => {
     const folder = path.join(scratch, 'simple');

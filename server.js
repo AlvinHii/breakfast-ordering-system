@@ -502,8 +502,22 @@ function buildLines(raw, st) {
   });
 }
 
+// 重複送單防護：每張訂單由前端給一個編號。沒收到結果而再送一次時，回傳已成立的那張，不重複建立。
+function readRequestKey(raw) {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !/^[a-f0-9]{32}$/.test(raw)) fail(400, '送單編號不正確，請重新整理頁面');
+  return raw;
+}
+function sentBefore(user, requestKey) {
+  const o = requestKey && db.orders.find((x) => x.userId === user.id && x.requestKey === requestKey);
+  return o ? { ...o, repeated: true } : null;
+}
+
 // 顧客：下單、查詢、取消、評價
 route('POST', '/api/orders', (c) => {
+  const requestKey = readRequestKey(c.body.requestKey);
+  const sent = sentBefore(c.user, requestKey);
+  if (sent) return sent;
   const st = shopState();
   if (!st.canOrder) fail(400, st.reason);
   if (db.orders.filter((o) => o.userId === c.user.id && o.status === S.PENDING).length >= MAX_PENDING) fail(429, `你有 ${MAX_PENDING} 張訂單還在等店家接單，請等店家處理後再點`);
@@ -549,7 +563,7 @@ route('POST', '/api/orders', (c) => {
     subtotal, pointsUsed: usePoints, total: subtotal - usePoints, pointsEarned: 0,
     pickupTime: toHHMM(pmin), date: st.date, status: S.PENDING, number: null,
     rejectReason: '', rated: false, createdAt: now, history: [{ status: S.PENDING, at: now }],
-    ...(requestedTime ? { requestedTime } : {}),
+    ...(requestedTime ? { requestedTime } : {}), ...(requestKey ? { requestKey } : {}),
   };
   db.orders.push(o);
   save();
@@ -613,6 +627,9 @@ const nextNumber = (date) => 'A' + String(db.orders.filter((x) => x.date === dat
 // 櫃檯 POS：店員幫現場顧客點餐，收款後直接成立（已接單、立即產生號碼），不需選取餐時間
 const POS_PAY = ['現金', '行動支付'], POS_DINING = ['內用', '外帶'];
 route('POST', '/api/pos/orders', (c) => {
+  const requestKey = readRequestKey(c.body.requestKey);
+  const sent = sentBefore(c.user, requestKey);
+  if (sent) return sent;
   const st = shopState();
   if (st.now < toMin(st.open)) fail(400, `尚未營業，${st.open} 開始`);
   if (st.now > toMin(st.close)) fail(400, `今日已打烊（營業至 ${st.close}）`);
@@ -633,7 +650,7 @@ route('POST', '/api/pos/orders', (c) => {
     pickupTime: toHHMM(st.now), date: st.date, status: S.ACCEPTED, number: nextNumber(st.date),
     rejectReason: '', rated: false, createdAt: now,
     history: [{ status: S.PENDING, at: now }, { status: S.ACCEPTED, at: now }],
-    dining, payMethod, ...(cashReceived !== undefined ? { cashReceived } : {}),
+    dining, payMethod, ...(cashReceived !== undefined ? { cashReceived } : {}), ...(requestKey ? { requestKey } : {}),
   };
   db.orders.push(o);
   save(); emitOrder(o); emitSlots();
