@@ -113,6 +113,9 @@
     dialog::backdrop { display: none; }
     #receipt, #receipt * { visibility: visible; color: #000; }
     #receipt { position: fixed; left: 0; top: 0; width: 72mm; padding: 0; border: 0; background: none; }
+    /* 螢幕上方已有大字號碼，紙本則把收據裡的號碼放大，客人拿著對叫號 */
+    #receipt .num { display: block; text-align: center; }
+    #receipt .num b { display: block; font-size: 3.2rem; line-height: 1.1; }
   }
 </style>
 </head>
@@ -407,7 +410,7 @@ function showReceipt(o) {
   $('#doneNum').textContent = o.number;
   const at = new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' }).format(new Date(o.createdAt));
   $('#receipt').innerHTML = `<h3>北寧路早餐店</h3><div class="center muted">${esc(at)}</div><hr>
-    <div class="r"><span>取餐號碼</span><b>${esc(o.number)}</b></div><div class="r"><span>${esc(o.dining)}</span><span>單號 #${o.id}</span></div><hr>
+    <div class="r num"><span>取餐號碼</span><b>${esc(o.number)}</b></div><div class="r"><span>${esc(o.dining)}</span><span>單號 #${o.id}</span></div><hr>
     ${o.items.map((l) => `<div class="r"><span>${esc(l.name)} x${l.qty}</span><span>${money(l.price * l.qty)}</span></div>${l.note ? `<div class="muted">　${esc(l.note)}</div>` : ''}`).join('')}
     ${o.remark ? `<div class="muted">備註：${esc(o.remark)}</div>` : ''}<hr>
     <div class="r"><b>合計</b><b>${money(o.total)}</b></div>
