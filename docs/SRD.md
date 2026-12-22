@@ -8,11 +8,13 @@
 > **組員**：許能翔、陳科宇、林偉翔、江宗衡、簡誌均  
 > **專案相關資源**：
 > * **User Story Map (Miro)**：[Miro](https://miro.com/app/board/uXjVEampUjg=/?moveToWidget=3458764687003124584)
-> * **專案管理看板 (Trello)**：[Trello](https://trello.com/invite/b/6acdd531164447f59a868099/ATTI635a8d77ae06fa0bff247e45b187db6bB677A90D/2026軟體工程-早餐店)
+> * **專案管理看板 (Trello)**：[Trello](https://trello.com/b/lyswp9qJ)
 > * **原始碼 (GitHub)**：[breakfast-ordering-system](https://github.com/AlvinHii/breakfast-ordering-system)
 > * **軟體設計文件 (SDD)**：[docs/SDD.md](https://github.com/AlvinHii/breakfast-ordering-system/blob/main/docs/SDD.md)
+> * **測試文件 (TD)**：[docs/TD.md](https://github.com/AlvinHii/breakfast-ordering-system/blob/main/docs/TD.md)
 > * **Iteration 1 實作成果影片**：[Youtube](https://www.youtube.com/watch?v=fi60h_EUN3s&feature=youtu.be)
 > * **Iteration 2 實作成果影片**：[Youtube](https://youtu.be/4qiY5Dn7vMs)
+> * **Iteration 3 實作成果影片**：[Youtube](https://youtu.be/X7-JgUvkjRE)
 
 
 
@@ -25,7 +27,7 @@
 | 0.3 | 對照 Iteration 2 程式碼修正需求：確定評價開放時點與已取餐訂單取消規則、修正 FR-9 拒絕原因與取消範圍、補充 FR-11 加價上限、明定 NFR-08 裝置識別方式、修正狀態機與 API 一覽、新增原始碼與 SDD 連結 | 2026/11/10 |
 | 0.4 | Iteration 2 補充功能：FR-15 歷史訂單與營收報表（US-15 由 Future Scope 改為已實作）、FR-16 今日售完（US-16）、FR-17 再點一次（US-17）、FR-18 訂單備註（US-18）、UI-10、API 一覽新增 /api/boss/history | 2026/11/15 |
 | 0.5 | 系統概述、故事地圖、FR-19～21、非功能需求與架構更新為 PostgreSQL（Neon）、照片存於資料庫、Render 公開部署；新增系統情境圖與例外情境；將 11/18 報告前完成的功能統一歸入 Iteration 2 | 2026/11/17 |
-| 0.6 | Iteration 3：新增 FR-22 取餐時段容量上限與額滿自動順延（US-22、UI-12）、FR-23 櫃檯 POS 點餐（US-23、UI-13）、FR-24 架設時選擇儲存方式（US-24）、FR-25 列印今日帳單（US-25、UI-14）、FR-26 重複送單防護（US-26）、NFR-11 使用量限制、CI/CD 自動測試與部署；系統情境圖改為 C4 Level 1 格式；更新例外情境、故事地圖、API 一覽與迭代規劃；FR-15～FR-18 依編號與角色重新排列，內容不變 | 2026/12/22 |
+| 0.6 | Iteration 3：新增 FR-22 取餐時段容量上限與額滿自動順延（US-22、UI-12）、FR-23 櫃檯 POS 點餐（US-23、UI-13）、FR-24 架設時選擇儲存方式（US-24）、FR-25 列印今日帳單（US-25、UI-14）、FR-26 重複送單防護（US-26）、NFR-11 使用量限制、CI/CD 自動測試與部署；系統情境圖改為 C4 Level 1 格式；更新例外情境、故事地圖、API 一覽與迭代規劃；FR-15～FR-18 依編號與角色重新排列，內容不變；補上測試文件（TD）與 Iteration 3 影片連結 | 2026/12/22 |
 
 
 ## 目錄
@@ -612,7 +614,7 @@ Iteration 1 對應第一次報告的 MVP（US-01～US-06）；Iteration 2 為 11
 | PERF-02 | 10 條 SSE 連線、100 次訂單狀態變更，至少 95 次於提交後 2 秒內反映於顧客頁 | 記錄狀態變更至畫面更新的時間、漏送及重連結果 |
 | PERF-03 | 暖機後 10 位同時使用者、100 次有效送單，至少 95 次於 3 秒內顯示結果，伺服器錯誤率不高於 1%，且每次僅建立一張訂單 | 記錄送出至顯示成功的時間，並核對訂單紀錄 |
 
-測試時記錄主機方案、Node.js 與瀏覽器版本、資料量及網路條件；Render 冷啟動另行記錄，不混入暖機數據。
+量測結果見[測試文件](TD.md)第 6 節。測試時記錄主機方案、Node.js 與瀏覽器版本、資料量及網路條件；Render 冷啟動另行記錄，不混入暖機數據。
 
 ## <span id="appendix-implementation">附錄：實作方案與架構</span>
 
