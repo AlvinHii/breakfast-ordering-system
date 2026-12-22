@@ -1,6 +1,12 @@
 # 北寧路早餐店系統（PostgreSQL 版）
 
-需要 **Node.js 24 以上**。資料與上傳照片存於 PostgreSQL（支援 Neon），使用 `pg` 連線套件。本版整合資料庫並保留歷史報表、今日售完、再點一次與訂單備註。免費公開展示部署見 [DEPLOYMENT.md](DEPLOYMENT.md)。
+早餐店的線上點餐網站，軟體工程課程專案。顧客用手機點餐、選取餐時間；老闆在後台接單、排製作順序；現場客人由老闆用櫃檯 POS 頁點餐收款，三邊的訂單都進同一張製作清單。
+
+- 公開網站：https://beining-breakfast.onrender.com/ （免費主機閒置會休眠，第一次開啟要等一下）
+- 需求規格：[docs/SRD.md](docs/SRD.md)　設計文件：[docs/SDD.md](docs/SDD.md)　報告簡報：[docs/presentation](docs/presentation)
+- Iteration 3 新增：取餐時段容量上限與額滿順延、櫃檯 POS、GitHub Actions 自動測試後才部署
+
+需要 **Node.js 24 以上**。資料與上傳照片存於 PostgreSQL（支援 Neon），使用 `pg` 連線套件。部署方式見 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
 ## 執行（Windows PowerShell）
 
@@ -17,10 +23,11 @@ npm start
 |---|---|---|
 | 顧客點餐 | http://localhost:3000/ | demo / demo1234（也可自己註冊） |
 | 老闆後台 | http://localhost:3000/boss | boss / boss1234 |
+| 櫃檯 POS | http://localhost:3000/pos | boss / boss1234（平板全螢幕使用） |
 
 - 首次啟動在 PostgreSQL 建立獨立的 `breakfast_shop` schema：有本機 `data.json` 就匯入並保留原檔，沒有才建立示範資料。已初始化不重複匯入，刪除 JSON 不會清空資料庫。
 - `.env` 僅供本機使用，不提交 GitHub。組員可從範本建立自己的設定；部署時在主機設定環境變數。請勿將含密碼的網址貼入原始碼、HackMD 或 commit。
-- v1 PostgreSQL 會自動升級至 v2，新增售完日期及訂單備註欄位，保留舊帳號、點數與訂單。詳見 [DATABASE.md](DATABASE.md)。
+- 舊版 PostgreSQL 會自動升級：v2 新增售完日期及訂單備註欄位，v3 新增照片資料表，v4 新增時段容量欄位（預設 0＝不限制）、訂單原選取餐時間欄位，以及櫃檯 POS 的來源、內用外帶、付款方式與收款欄位，保留舊帳號、點數與訂單。詳見 [DATABASE.md](DATABASE.md)。
 - 換埠號：`$env:PORT="3001"; node server.js`
 - 改老闆密碼（第一次啟動前設定）：`$env:BOSS_PASSWORD="你的密碼"; node server.js`
 - 為了方便測試，預設營業時間是 06:00–21:00，可以在後台「設定」改成實際時間。
@@ -40,12 +47,14 @@ npm start
 | 基本 9　「已接單」「餐點完成」通知 | 頁面提示＋提示音。分頁在背景時跳出瀏覽器通知 | 顧客頁 |
 | 進階 1　套餐 | 名稱、價格、餐點組合、照片、說明 | 後台 → 套餐 |
 | 進階 2　即時推播 | Server-Sent Events（`/api/events`），不再輪詢 | 全站 |
-| 進階 3　評價與評分 | 取餐後可以對每項餐點打 0–5 星並留言。餐點資訊頁顯示平均、星等分布和評論 | 我的訂單 → 評價 |
-| 進階 4　銷售統計 | 今日、本月、全部：營業額、客單價、各餐點銷售排行、評價星等分布 | 後台 → 銷售統計 |
+| 進階 3　評價與評分 | 餐點製作完成或已取餐後，可以對每項餐點打 0–5 星並留言。餐點資訊頁顯示平均、星等分布和評論 | 我的訂單 → 評價 |
+| 進階 4　銷售統計 | 今日、本月、全部：營業額、客單價、線上／現場單數、各餐點銷售排行、評價星等分布 | 後台 → 銷售統計 |
 | 故事 US-15　歷史訂單與營收報表 | 自訂日期區間（最多 366 天）查詢訂單、每日營業額、匯出 CSV | 後台 → 歷史報表 |
 | 故事 US-16　今日售完 | 餐點可標記「今日售完」，隔天自動恢復；含售完餐點的套餐一併停售，下單時伺服器也會擋 | 後台 → 餐點 |
 | 故事 US-17　再點一次 | 我的訂單每筆可一鍵把同樣的餐點與選項加回購物車；下架或售完的略過，選項已變更的改用預設並提醒 | 我的訂單 → 再點一次 |
 | 故事 US-18　訂單備註 | 購物車可填寫訂單備註（選填，50 字內），確認視窗、我的訂單、老闆訂單卡、歷史報表與 CSV 都會顯示 | 購物車、後台 → 訂單 |
+| 故事 US-22　取餐時段容量上限（Iteration 3） | 老闆設定每 15 分鐘最多幾份（0 = 不限制）；顧客選取餐時間時看得到各時段剩餘份數，額滿時自動順延到最近有名額的時間（確認視窗告知、同意才送出，訂單保留原選時間）；伺服器下單時在交易鎖內再檢查，同時下單也不會超賣；拒絕、取消會釋放名額 | 後台 → 設定、購物車 |
+| 故事 US-23　櫃檯 POS 點餐（Iteration 3） | 沒有實體 POS 機，用網頁模擬平板收銀：大按鈕點餐、客製選項、內用／外帶、現金數字鍵盤自動找零或行動支付（模擬），收款後直接進製作清單並取號、顯示可列印收據；現場單算進時段份數與統計（另列線上／現場），不發點數 | /pos |
 | 進階 5　第三方登入 | GitHub、Google OAuth 2.0（需要設定，見下方） | 登入對話框 |
 | 故事：會員點數（陳科宇） | 每 30 元 1 點（後台可改），取餐後入帳。點數可折抵，1 點 = 1 元。取消訂單會退回用掉的點數，並扣回這筆訂單得到的點數 | 購物車、我的訂單 |
 
@@ -74,7 +83,7 @@ npm start
 
 1. 電腦執行 `node server.js`
 2. PowerShell 輸入 `ipconfig`，找「IPv4 位址」，例如 `192.168.1.23`
-3. 手機瀏覽器打開 `http://192.168.1.23:3000`（老闆後台是 `/boss`）
+3. 手機瀏覽器打開 `http://192.168.1.23:3000`（老闆後台是 `/boss`，櫃檯 POS 是 `/pos`，POS 用平板橫放最順手）
 4. 打不開：Windows 防火牆要允許 Node.js 使用「私人網路」；學校 Wi-Fi 常封鎖裝置互連，改用手機熱點
 
 用 `http://` 連線時，手機不會跳出瀏覽器通知（瀏覽器規定要 HTTPS）。頁面內的提示和提示音照常運作。
@@ -111,7 +120,7 @@ node server.js
 - 伺服器會重新檢查價格、選項、數量（1–20）、取餐時間和點數，不信任前端傳來的金額。
 - 照片只接受 PNG、JPG、WEBP、GIF，上限 2 MB，檔名隨機產生，前端會先縮圖。
 - 輸出到畫面的文字都會做 HTML 跳脫。
-- 同一台裝置對同一個帳號在 10 分鐘內登入失敗 5 次，會暫時鎖住 10 分鐘，防止有人一直猜密碼。
+- 同一個來源 IP 對同一個帳號在 10 分鐘內登入失敗 5 次，會暫時鎖住 10 分鐘，防止有人一直猜密碼。
 - PostgreSQL 交易會同時提交訂單與點數，失敗時回滾；即時通知在提交成功後才發送。雲端連線驗證 TLS 憑證。
 
 ## API
@@ -120,9 +129,12 @@ node server.js
 |---|---|---|---|
 | POST | /api/register, /api/login, /api/logout | — | 帳號 |
 | GET | /api/me | — | 目前登入者 |
-| GET | /api/menu | — | 菜單、套餐、營業狀態、評分摘要、本月熱門 |
+| GET | /api/auth/providers | — | 第三方登入是否已設定 |
+| GET | /auth/:provider, /auth/:provider/callback | — | GitHub／Google 登入與回呼 |
+| GET | /healthz | — | 服務健康檢查 |
+| GET | /api/menu | — | 菜單、套餐、營業狀態（含今日各時段已訂份數）、評分摘要、本月熱門 |
 | GET | /api/ratings/:ref | — | 某餐點的評論（ref 例如 `item:4`） |
-| POST | /api/orders | 顧客 | 下單 `{items:[{type:'item',ref,qty,choices:{冰塊:['少冰']}} 或 {type:'combo',ref,qty,parts:[{...},{...}]}], pickupTime, usePoints}` |
+| POST | /api/orders | 顧客 | 下單 `{items:[{type:'item',ref,qty,choices:{冰塊:['少冰']}} 或 {type:'combo',ref,qty,parts:[{...},{...}]}], pickupTime, usePoints, remark, requestedTime}`；`requestedTime` 只在額滿順延時附上。時段額滿回 409 |
 | GET | /api/my/orders | 顧客 | 我的訂單 |
 | POST | /api/orders/:id/cancel | 顧客 | 取消（限待接單） |
 | POST | /api/orders/:id/rate | 顧客 | 評價 `{ratings:[{ref,stars,comment}]}` |
@@ -131,10 +143,11 @@ node server.js
 | POST | /api/boss/orders/:id/accept, /reject, /status, /cancel | 老闆 | 接單、拒絕、製作完成或已取餐、取消 |
 | GET/POST/PUT/DELETE | /api/boss/menu, /api/boss/combos | 老闆 | 餐點與套餐管理 |
 | POST | /api/boss/upload | 老闆 | 上傳照片 |
-| GET/PUT | /api/boss/settings | 老闆 | 營業時間、接單開關、點數門檻 |
+| GET/PUT | /api/boss/settings | 老闆 | 營業時間、接單開關、點數門檻、時段容量上限（slotCapacity） |
 | GET | /api/boss/stats?range=today\|month\|all | 老闆 | 銷售統計 |
 | GET | /api/boss/history?from=YYYY-MM-DD&to=YYYY-MM-DD | 老闆 | 歷史訂單與營收報表（區間最多 366 天，明細最多 500 筆） |
 | POST | /api/boss/menu/:id/soldout | 老闆 | 標記或取消今日售完 `{soldOut: true/false}` |
+| POST | /api/pos/orders | 老闆 | 櫃檯現場點餐 `{items, remark, dining:'內用'\|'外帶', payMethod:'現金'\|'行動支付', cashReceived}`，直接已接單並取號 |
 
 ## 驗證與部署範圍
 
@@ -143,4 +156,4 @@ node server.js
 - `npm test`：使用隔離的 PostgreSQL 測試 schema，測完自動清除測試資料。
 - `npm run test:pooled`：使用 Neon 對應的池化網址重跑相同測試，不改寫 `.env`。
 - 照片已改存 PostgreSQL，不需要付費磁碟；`render.yaml` 提供免費 Web Service 設定。SSE 通知先以一個 Node.js 服務提供，免費方案休眠期間不會持續處理訂單。
-- 此版保留原路由的資料快照結構並只更新變動資料列；尚未完成大量訂單的分頁 SQL 及跨服務事件通知。
+- 目前每次請求讀取完整資料、只寫回有變動的資料列，適合小型店家的資料量；大量訂單的分頁查詢與多台伺服器之間的通知尚未實作。

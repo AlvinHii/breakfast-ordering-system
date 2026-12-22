@@ -25,6 +25,8 @@ const tables = {
     ['pickup_time', 'pickupTime'], ['order_date', 'date'], ['status', 'status'], ['number', 'number'],
     ['reject_reason', 'rejectReason'], ['cancel_reason', 'cancelReason', 'optional'], ['rated', 'rated'],
     ['created_at', 'createdAt'], ['history', 'history', 'json'], ['remark', 'remark'],
+    ['requested_time', 'requestedTime', 'optional'], ['source', 'source'], ['dining', 'dining', 'optional'],
+    ['pay_method', 'payMethod', 'optional'], ['cash_received', 'cashReceived', 'optional'],
   ],
   ratings: [
     ['id', 'id'], ['order_id', 'orderId'], ['user_id', 'userId'], ['ref', 'ref'],
@@ -71,8 +73,8 @@ class Storage {
       await client.query(`CREATE SCHEMA IF NOT EXISTS "${this.schema}"`);
       await client.query(fs.readFileSync(path.join(__dirname, 'database', 'schema.sql'), 'utf8'));
       const { rows } = await client.query("SELECT value FROM system_state WHERE key = 'schema_version'");
-      if (rows.length && ![1, 2, 3].includes(rows[0].value)) throw new Error('資料庫版本不相容');
-      await client.query("INSERT INTO system_state(key, value) VALUES ('schema_version', '3') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value");
+      if (rows.length && ![1, 2, 3, 4].includes(rows[0].value)) throw new Error('資料庫版本不相容');
+      await client.query("INSERT INTO system_state(key, value) VALUES ('schema_version', '4') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value");
     });
   }
   async load(client) {
@@ -87,7 +89,7 @@ class Storage {
     const settings = snapshot.settings;
     if (!settings.length) throw new Error('資料庫缺少營業設定');
     const s = settings[0];
-    const state = { seq: values.seq, settings: { open: s.open_time, close: s.close_time, accepting: s.accepting, pointRate: s.point_rate } };
+    const state = { seq: values.seq, settings: { open: s.open_time, close: s.close_time, accepting: s.accepting, pointRate: s.point_rate, slotCapacity: s.slot_capacity ?? 0 } };
     for (const [table, fields] of Object.entries(tables)) {
       const rows = snapshot[table];
       const list = rows.map(row => Object.fromEntries(fields.flatMap(([column, key, type]) => {
@@ -119,8 +121,8 @@ class Storage {
     }
     if (!previous || JSON.stringify(previous.settings) !== JSON.stringify(state.settings)) {
       const s = state.settings;
-      await client.query(`INSERT INTO settings(id, open_time, close_time, accepting, point_rate) VALUES (1,$1,$2,$3,$4)
-        ON CONFLICT(id) DO UPDATE SET open_time=$1, close_time=$2, accepting=$3, point_rate=$4`, [s.open, s.close, s.accepting, s.pointRate]);
+      await client.query(`INSERT INTO settings(id, open_time, close_time, accepting, point_rate, slot_capacity) VALUES (1,$1,$2,$3,$4,$5)
+        ON CONFLICT(id) DO UPDATE SET open_time=$1, close_time=$2, accepting=$3, point_rate=$4, slot_capacity=$5`, [s.open, s.close, s.accepting, s.pointRate, s.slotCapacity ?? 0]);
     }
     await client.query(`INSERT INTO system_state(key, value) VALUES ('seq',$1::jsonb), ('initialized','true')
       ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, [JSON.stringify(state.seq)]);

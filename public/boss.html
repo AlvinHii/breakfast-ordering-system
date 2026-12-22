@@ -83,14 +83,19 @@
 
   <!-- 設定 -->
   <section id="tab-settings" class="hidden">
-    <form class="panel" id="setForm" style="max-width:460px">
+    <div class="set-grid">
+    <form class="panel" id="setForm">
       <h2>營業設定</h2>
       <div class="row"><div style="flex:1"><label>開始接單</label><input type="time" name="open" required></div><div style="flex:1"><label>打烊</label><input type="time" name="close" required></div></div>
       <p class="muted">顧客只能在營業時間內點餐；取餐時間需在下單後 15 分鐘以上、打烊前。</p>
       <label class="inline"><input type="checkbox" name="accepting"> 接受新訂單（臨時休息可關閉）</label>
       <label>會員點數：每消費多少元得 1 點</label><input type="number" name="pointRate" min="1" max="1000" required>
+      <label>取餐時段容量：每 15 分鐘最多幾份（0 = 不限制）</label><input type="number" name="slotCapacity" min="0" max="200" required>
+      <p class="muted">單品和套餐都是 1 個算 1 份，櫃檯現場單也算在內。拒絕或取消的訂單不算。額滿後，顧客選這個時段會自動往後排到有名額的時間。</p>
       <button style="margin-top:14px">儲存</button>
     </form>
+    <div class="panel" id="slotPanel"></div>
+    </div>
   </section>
 </div>
 
@@ -148,7 +153,7 @@ async function init() {
   }
   $('#loginBox').classList.add('hidden');
   $('#nav').classList.remove('hidden');
-  $('#userbox').innerHTML = `<span>${esc(me.name)}</span><a href="/" style="color:#fff">顧客頁</a><button id="btnLogout">登出</button>`;
+  $('#userbox').innerHTML = `<span>${esc(me.name)}</span><a href="/pos" style="color:#fff">櫃檯 POS</a><a href="/" style="color:#fff">顧客頁</a><button id="btnLogout">登出</button>`;
   $('#btnLogout').onclick = async () => { await api('/api/logout', { method: 'POST', body: {} }); location.reload(); };
   askNotifyPermission();
   await Promise.all([loadOrders(), loadMenu(), loadSettings()]);
@@ -188,6 +193,23 @@ $$('#nav button').forEach((b) => (b.onclick = () => show(b.dataset.tab)));
 
 // ─────────── 訂單 ───────────
 async function loadOrders() { orders = await api('/api/boss/orders'); renderOrders(); }
+// 今日各取餐時段已訂份數（設定頁顯示，訂單一有變動就重算）
+function renderSlotLoad() {
+  const box = $('#slotPanel');
+  if (!box || !settings) return;
+  const cap = settings.slotCapacity, load = {};
+  for (const o of orders) {
+    if (o.date !== todayStr() || ['已拒絕', '已取消'].includes(o.status)) continue;
+    const [h, m] = o.pickupTime.split(':').map(Number), start = Math.floor((h * 60 + m) / 15) * 15;
+    const key = `${String(Math.floor(start / 60)).padStart(2, '0')}:${String(start % 60).padStart(2, '0')}`;
+    load[key] = (load[key] || 0) + o.items.reduce((s, l) => s + l.qty, 0);
+  }
+  const rows = Object.entries(load).sort(([a], [b]) => a.localeCompare(b));
+  box.innerHTML = `<h2>今日各時段已訂份數</h2>`
+    + (rows.length ? `<table>${rows.map(([t, n]) => `<tr><td>${t} 起 15 分鐘</td><td>${n}${cap ? ` / ${cap} 份` : ' 份'}</td><td>${cap && n >= cap ? '<span class="status st-bad">已額滿</span>' : ''}</td></tr>`).join('')}</table>`
+      : '<p class="muted">今天還沒有訂單</p>')
+    + (cap ? '' : '<p class="muted">目前沒有設定時段容量上限，顧客可以選任何時段。</p>');
+}
 const nowMin = () => { const [h, m] = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date()).split(':').map(Number); return h * 60 + m; };
 // 待接單的訂單快到取餐時間時提醒老闆（時間到了系統會自動取消）
 function urgency(o) {
@@ -204,8 +226,8 @@ function orderCard(o, flashId) {
   const cancellable = !['已拒絕', '已取消'].includes(o.status);
   return `<div class="order ${o.id === flashId ? 'flash' : ''}">
     <div class="spread">
-      <div>${o.number ? `<div class="num">${esc(o.number)}</div>` : `<b>訂單 #${o.id}</b>`}<div class="muted">${esc(o.customerName)}・下單 ${timeOf(o.createdAt)}</div></div>
-      <div style="text-align:right"><div style="font-size:1.2rem;font-weight:800">${esc(o.pickupTime)}</div><div class="muted">取餐${o.date !== todayStr() ? `（${esc(o.date)}）` : ''}</div></div>
+      <div>${o.number ? `<div class="num">${esc(o.number)}</div>` : `<b>訂單 #${o.id}</b>`}<div class="muted">${o.source === 'pos' ? `<span class="status st-accepted">現場${esc(o.dining || '')}</span> ${esc(o.payMethod || '')}` : esc(o.customerName)}・下單 ${timeOf(o.createdAt)}</div></div>
+      <div style="text-align:right"><div style="font-size:1.2rem;font-weight:800">${esc(o.pickupTime)}</div>${o.requestedTime ? `<div class="muted">原選 ${esc(o.requestedTime)}・已順延</div>` : ''}<div class="muted">${o.source === 'pos' ? '櫃檯點餐' : '取餐'}${o.date !== todayStr() ? `（${esc(o.date)}）` : ''}</div></div>
     </div>
     <div style="margin:8px 0;font-size:1.02rem">${o.items.map(lineText).join('<br>')}</div>
     ${o.remark ? `<div class="remark">備註：${esc(o.remark)}</div>` : ''}
@@ -219,6 +241,7 @@ function orderCard(o, flashId) {
 }
 const todayStr = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(new Date());
 function renderOrders(flashId = null) {
+  renderSlotLoad();
   const by = (s) => orders.filter((o) => o.status === s);
   const byPick = (a, b) => a.pickupTime.localeCompare(b.pickupTime) || a.id - b.id;
   const fill = (id, cnt, list, empty) => { $(cnt).textContent = list.length; $(id).innerHTML = list.length ? list.map((o) => orderCard(o, flashId)).join('') : `<div class="empty">${empty}</div>`; };
@@ -226,7 +249,7 @@ function renderOrders(flashId = null) {
   fill('#lMaking', '#cMaking', by('已接單').sort(byPick), '製作清單是空的');
   fill('#lReady', '#cReady', by('製作完成').sort(byPick), '沒有待取的餐點');
   const done = orders.filter((o) => ['已取餐', '已拒絕', '已取消'].includes(o.status)).sort((a, b) => b.id - a.id);
-  $('#lDone').innerHTML = done.length ? `<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(260px,1fr))">${done.map((o) => orderCard(o)).join('')}</div>` : '<div class="empty">尚無</div>';
+  $('#lDone').innerHTML = done.length ? `<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(260px,1fr))">${done.map((o) => orderCard(o)).join('')}</div>` : '<div class="empty">今天還沒有結束的訂單</div>';
 }
 async function act(id, a, body = {}) {
   try { const o = await api(`/api/boss/orders/${id}/${a}`, { method: 'POST', body }); upsert(o); } catch (e) { toast(e.message, 'bad'); loadOrders(); }
@@ -273,7 +296,7 @@ const choiceText = (g) => g.choices.map((c) => (c.price ? `${c.label}+${c.price}
 const groupsSummary = (groups) => (groups || []).map((g) => `<div><b>${esc(g.name)}</b>：${esc(choiceText(g))}</div>`).join('') || '-';
 function renderMenuTable() {
   $('#menuTable').innerHTML = `<table class="rtable"><tr><th>照片</th><th>名稱</th><th>分類</th><th>單價</th><th>客製選項</th><th>狀態</th><th></th></tr>
-    ${menu.map((m) => `<tr><td class="c-ph">${thumb(m.photo, m.name)}</td><td class="c-main"><b>${esc(m.name)}</b><div class="muted">${esc(m.desc)}</div></td><td data-label="分類">${esc(m.category)}</td><td data-label="單價">${money(m.price)}</td>
+    ${menu.map((m) => `<tr><td class="c-ph">${thumb(m.photo, m.name)}</td><td class="c-main"><b>${esc(m.name)}</b>${m.desc && m.desc !== m.name ? `<div class="muted">${esc(m.desc)}</div>` : ''}</td><td data-label="分類" style="white-space:nowrap">${esc(m.category)}</td><td data-label="單價">${money(m.price)}</td>
       <td data-label="客製選項" class="muted">${groupsSummary(m.groups)}</td><td data-label="狀態">${itemStatus(m)}</td>
       <td class="c-act">${m.available ? `<button class="${soldOutToday(m) ? 'ok' : 'secondary'}" onclick="toggleSoldOut(${m.id})">${soldOutToday(m) ? '恢復供應' : '今日售完'}</button> ` : ''}<button class="ghost" onclick="editItem(${m.id})">編輯</button> <button class="link" onclick="delItem(${m.id})">刪除</button></td></tr>`).join('')}</table>`;
   $('#catList').innerHTML = [...new Set(menu.map((m) => m.category))].map((c) => `<option value="${esc(c)}">`).join('');
@@ -388,6 +411,7 @@ async function loadStats() {
       <div class="tile"><span class="muted">點數折抵</span><b>${s.pointsUsed}</b></div>
     </div>
     <p class="muted">訂單狀態：${Object.entries(s.statusCounts).map(([k, v]) => `${esc(k)} ${v}`).join('　') || '無'}（有效訂單＝已接單、製作完成、已取餐）</p>
+    <p class="muted">訂單來源：線上 ${s.bySource.online.orders} 單 ${money(s.bySource.online.revenue)}　櫃檯現場 ${s.bySource.pos.orders} 單 ${money(s.bySource.pos.revenue)}</p>
     <div class="panel" style="margin-bottom:16px"><h3 style="margin-bottom:8px">各餐點銷售排行</h3>
       ${s.items.length ? cats.map((c) => `<div class="cat" style="margin:12px 0 4px">${esc(c)}</div>${s.items.filter((i) => i.category === c).map((i, k) => `
         <div class="hbar"><span>${k + 1}. ${esc(i.name)}</span><div class="bar"><i style="width:${(i.qty / maxQty) * 100}%"></i></div><span>${i.qty} 份｜${money(i.revenue)}</span></div>`).join('')}`).join('')
@@ -451,8 +475,8 @@ function renderHistory() {
 // CSV：加上 BOM 讓 Excel 正確顯示中文；開頭是 = + - @ 的文字前面加單引號，避免被試算表當成公式
 const csvCell = (v) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
 function historyCsv() {
-  const head = ['日期', '訂單編號', '取餐序號', '顧客', '取餐時間', '狀態', '品項', '備註', '小計', '點數折抵', '實收', '獲得點數', '下單時間'];
-  const rows = hist.orders.map((o) => [o.date, o.id, o.number || '', o.customerName, o.pickupTime, o.status,
+  const head = ['日期', '訂單編號', '取餐序號', '來源', '顧客', '取餐時間', '狀態', '品項', '備註', '小計', '點數折抵', '實收', '獲得點數', '下單時間'];
+  const rows = hist.orders.map((o) => [o.date, o.id, o.number || '', o.source === 'pos' ? `現場（${o.payMethod || ''}）` : '線上', o.customerName, o.pickupTime, o.status,
     o.items.map((l) => `${l.name}${l.note ? `（${l.note}）` : ''} x ${l.qty}`).join('；'), o.remark || '', o.subtotal, o.pointsUsed, o.total, o.pointsEarned, o.createdAt]);
   return '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
 }
@@ -469,15 +493,16 @@ $('#histCsv').onclick = () => {
 async function loadSettings() {
   settings = await api('/api/boss/settings');
   const f = $('#setForm');
-  f.open.value = settings.open; f.close.value = settings.close; f.accepting.checked = settings.accepting; f.pointRate.value = settings.pointRate;
+  f.open.value = settings.open; f.close.value = settings.close; f.accepting.checked = settings.accepting; f.pointRate.value = settings.pointRate; f.slotCapacity.value = settings.slotCapacity ?? 0;
   $('#quickAccept').checked = settings.accepting;
   $('#shopState').textContent = `營業時間 ${settings.open}–${settings.close}${settings.accepting ? '' : '｜目前暫停接單'}`;
+  renderSlotLoad();
 }
 async function saveSettings(patch) {
   try { await api('/api/boss/settings', { method: 'PUT', body: { ...settings, ...patch } }); toast('設定已儲存', 'ok'); loadSettings(); }
   catch (e) { toast(e.message, 'bad'); loadSettings(); }
 }
-$('#setForm').onsubmit = (e) => { e.preventDefault(); const f = e.target; saveSettings({ open: f.open.value, close: f.close.value, accepting: f.accepting.checked, pointRate: Number(f.pointRate.value) }); };
+$('#setForm').onsubmit = (e) => { e.preventDefault(); const f = e.target; saveSettings({ open: f.open.value, close: f.close.value, accepting: f.accepting.checked, pointRate: Number(f.pointRate.value), slotCapacity: Number(f.slotCapacity.value) }); };
 $('#quickAccept').onchange = (e) => saveSettings({ accepting: e.target.checked });
 
 init();

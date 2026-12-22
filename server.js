@@ -20,6 +20,8 @@ const MAX_BODY = 4 * 1024 * 1024;          // 4 MB（含 base64 照片）
 const MAX_PHOTO = 2 * 1024 * 1024;         // 照片解碼後最多 2 MB
 const SESSION_MS = 7 * 24 * 3600 * 1000;   // 登入保留 7 天
 const MIN_LEAD = 15;                       // 取餐時間至少在下單後 15 分鐘
+const SLOT_MIN = 15;                       // 取餐時段容量以每 15 分鐘為一個時段
+const SLOT_CAP_MAX = 200;                  // 每個時段最多可設定的份數
 
 const S = {
   PENDING: '待接單', ACCEPTED: '已接單', READY: '製作完成',
@@ -59,6 +61,7 @@ function shopState() {
     date, now: minutes, open: s.open, close: s.close, accepting: s.accepting,
     canOrder: !reason, reason, earliestPickup: reason ? null : toHHMM(earliest),
     pointRate: s.pointRate, minLead: MIN_LEAD,
+    slotCapacity: s.slotCapacity || 0, slotMinutes: SLOT_MIN,
   };
 }
 
@@ -113,7 +116,7 @@ function checkPassword(user, pw) {
 function seed() {
   db = {
     seq: { user: 0, menu: 0, combo: 0, order: 0, rating: 0 },
-    settings: { open: '06:00', close: '21:00', accepting: true, pointRate: 30 },
+    settings: { open: '06:00', close: '21:00', accepting: true, pointRate: 30, slotCapacity: 0 },
     users: [], menu: [], combos: [], orders: [], ratings: [], sessions: {},
   };
   const addUser = (username, pw, name, role) => db.users.push({
@@ -156,6 +159,8 @@ function load() {
     db.seq[key] = Math.max(Number(db.seq[key]) || 0, ...db[table].map(row => row.id));
   }
   if (!db.sessions) db.sessions = {};
+  if (!Number.isInteger(db.settings.slotCapacity)) db.settings.slotCapacity = 0;   // 舊資料沒有時段容量，預設不限制
+  for (const o of db.orders) if (!o.source) o.source = 'online';                   // 舊訂單都是線上訂單
   if (PRODUCTION) {
     // 僅替換已知公開預設密碼，既有自訂密碼不在每次部署時重設。
     for (const user of db.users.filter(user => user.role === 'boss' && checkPassword(user, 'boss1234'))) {
@@ -264,6 +269,28 @@ function getOrder(id) { return db.orders.find((o) => o.id === Number(id)) || fai
 // 今日售完：soldOutDate 等於今天（台北時區）才算售完，隔天自動恢復，不用老闆手動改回來
 const isSoldOut = (m, today = taipeiNow().date) => !!m && m.soldOutDate === today;
 
+// 取餐時段容量：每 15 分鐘一個時段。單品 1 個算 1 份，套餐 1 個也算 1 份；已拒絕、已取消的訂單不佔名額。
+const slotStart = (min) => Math.floor(min / SLOT_MIN) * SLOT_MIN;
+const orderPortions = (items) => items.reduce((s, l) => s + l.qty, 0);
+function slotLoad(date) {
+  const load = {};
+  for (const o of db.orders) {
+    if (o.date !== date || o.status === S.REJECTED || o.status === S.CANCELLED) continue;
+    const key = toHHMM(slotStart(toMin(o.pickupTime)));
+    load[key] = (load[key] || 0) + orderPortions(o.items);
+  }
+  return load;
+}
+// 從 fromMin 起找最近一個放得下 want 份的取餐時間（5 分鐘為單位，不晚於打烊）；找不到回傳 null
+function nextOpenTime(load, fromMin, want, closeMin, cap) {
+  for (let m = fromMin; m <= closeMin; m += 5) {
+    if ((load[toHHMM(slotStart(m))] || 0) + want <= cap) return m;
+  }
+  return null;
+}
+// 有設定容量時，訂單增減會改變各時段剩餘份數，通知所有頁面重新讀取
+function emitSlots() { if (db.settings.slotCapacity) emitMenu(); }
+
 // 檢查顧客選的客製選項，算出加價和要印在訂單上的文字
 function resolveChoices(m, picked) {
   const src = picked && typeof picked === 'object' && !Array.isArray(picked) ? picked : {};
@@ -296,7 +323,7 @@ function expireOrders() {
       changed = true;
     }
   }
-  if (changed) save();
+  if (changed) { save(); emitSlots(); }
 }
 
 // 登入失敗太多次就暫時鎖住（防止有人一直猜密碼）
@@ -388,7 +415,7 @@ route('GET', '/api/menu', () => {
   const sales = Object.values(salesBy(db.orders.filter((o) => o.date.startsWith(month) && ACTIVE_SALE.includes(o.status))));
   const popular = sales.filter((s) => s.qty > 0).sort((a, b) => b.qty - a.qty).slice(0, 3).map((s) => s.ref);
   return {
-    shop: st,
+    shop: { ...st, slotLoad: st.slotCapacity ? slotLoad(st.date) : {} },
     menu: db.menu.filter((m) => m.available).map((m) => ({ ...m, soldOut: isSoldOut(m, st.date) })),
     combos: db.combos.filter((c) => c.available).map((c) => {
       const contents = c.items.map((i) => { const m = db.menu.find((x) => x.id === i.ref) || {}; return { ...i, name: m.name || '?', groups: m.groups || [], soldOut: isSoldOut(m, st.date) }; });
@@ -407,14 +434,12 @@ route('GET', '/api/ratings/:ref', (c) => {
   }));
 });
 
-// 顧客：下單、查詢、取消、評價
-route('POST', '/api/orders', (c) => {
-  const st = shopState();
-  if (!st.canOrder) fail(400, st.reason);
-  const items = Array.isArray(c.body.items) ? c.body.items : [];
+// 檢查送來的品項並以伺服器的菜單重新計價（線上下單與櫃檯 POS 共用）
+function buildLines(raw, st) {
+  const items = Array.isArray(raw) ? raw : [];
   if (!items.length) fail(400, '訂單沒有餐點');
   if (items.length > 50) fail(400, '品項太多');
-  const lines = items.map((it) => {
+  return items.map((it) => {
     const qty = int(it.qty, 1, 20, '數量');
     if (it.type === 'combo') {
       const cb = db.combos.find((x) => x.id === Number(it.ref) && x.available) || fail(400, '套餐不存在或已下架');
@@ -435,6 +460,13 @@ route('POST', '/api/orders', (c) => {
     const r = resolveChoices(m, it.choices);
     return { type: 'item', ref: m.id, name: m.name, price: m.price + r.extra, qty, note: r.note, choices: r.choices };
   });
+}
+
+// 顧客：下單、查詢、取消、評價
+route('POST', '/api/orders', (c) => {
+  const st = shopState();
+  if (!st.canOrder) fail(400, st.reason);
+  const lines = buildLines(c.body.items, st);
 
   // 訂單備註（選填）：換行改成空白，最多 50 字
   const remark = str(String(c.body.remark ?? '').replace(/\s+/g, ' '), 50, '備註', { required: false });
@@ -444,6 +476,26 @@ route('POST', '/api/orders', (c) => {
   if (pmin < st.now + MIN_LEAD) fail(400, `取餐時間至少需間隔${MIN_LEAD}分鐘`);
   if (pmin > toMin(st.close)) fail(400, `取餐時間需在今日營業時間內（${st.open}–${st.close}）`);
 
+  // 時段容量上限：同一個 15 分鐘時段的份數加上這張訂單不能超過老闆設定的上限。
+  // 顧客選的時段額滿時，前端會先順延到最近有名額的時間並經顧客確認，requestedTime 為原本選的時間。
+  let requestedTime;
+  if (c.body.requestedTime !== undefined && c.body.requestedTime !== null && c.body.requestedTime !== '') {
+    const rmin = toMin(c.body.requestedTime);
+    if (rmin === null || rmin >= pmin) fail(400, '原選取餐時間不正確');
+    requestedTime = toHHMM(rmin);
+  }
+  if (st.slotCapacity) {
+    const load = slotLoad(st.date);
+    const start = slotStart(pmin);
+    const used = load[toHHMM(start)] || 0;
+    const want = orderPortions(lines);
+    if (used + want > st.slotCapacity) {
+      const next = nextOpenTime(load, pmin, want, toMin(st.close), st.slotCapacity);
+      fail(409, `${toHHMM(start)}–${toHHMM(start + SLOT_MIN - 1)} 的取餐時段已滿（剩 ${Math.max(0, st.slotCapacity - used)} 份，這張訂單共 ${want} 份），`
+        + (next === null ? '今天已經沒有放得下的時段' : `最近可取餐時間為 ${toHHMM(next)}，請重新確認`));
+    }
+  }
+
   const subtotal = lines.reduce((s, l) => s + l.price * l.qty, 0);
   let usePoints = Math.max(0, Math.floor(Number(c.body.usePoints) || 0));
   if (usePoints > c.user.points) fail(400, '點數不足');
@@ -452,14 +504,16 @@ route('POST', '/api/orders', (c) => {
 
   const now = new Date().toISOString();
   const o = {
-    id: nextId('order'), userId: c.user.id, customerName: c.user.name, items: lines, remark,
+    id: nextId('order'), source: 'online', userId: c.user.id, customerName: c.user.name, items: lines, remark,
     subtotal, pointsUsed: usePoints, total: subtotal - usePoints, pointsEarned: 0,
     pickupTime: toHHMM(pmin), date: st.date, status: S.PENDING, number: null,
     rejectReason: '', rated: false, createdAt: now, history: [{ status: S.PENDING, at: now }],
+    ...(requestedTime ? { requestedTime } : {}),
   };
   db.orders.push(o);
   save();
   emitOrder(o);
+  emitSlots();
   if (usePoints) emitUser(c.user);
   c.status = 201;
   return o;
@@ -473,7 +527,7 @@ route('POST', '/api/orders/:id/cancel', (c) => {
   if (o.status !== S.PENDING) fail(400, '店家已處理這筆訂單，無法取消，請聯絡店家');
   setStatus(o, S.CANCELLED);
   refund(o);
-  save(); emitOrder(o);
+  save(); emitOrder(o); emitSlots();
   return o;
 }, 'customer');
 
@@ -511,6 +565,40 @@ route('GET', '/api/events', (c) => {
   return undefined;   // 保持連線
 }, 'user');
 
+// 取餐號碼每天重編，線上與現場共用同一組號碼
+const nextNumber = (date) => 'A' + String(db.orders.filter((x) => x.date === date && x.number).length + 1).padStart(2, '0');
+
+// 櫃檯 POS：店員幫現場顧客點餐，收款後直接成立（已接單、立即產生號碼），不需選取餐時間
+const POS_PAY = ['現金', '行動支付'], POS_DINING = ['內用', '外帶'];
+route('POST', '/api/pos/orders', (c) => {
+  const st = shopState();
+  if (st.now < toMin(st.open)) fail(400, `尚未營業，${st.open} 開始`);
+  if (st.now > toMin(st.close)) fail(400, `今日已打烊（營業至 ${st.close}）`);
+  const lines = buildLines(c.body.items, st);
+  const remark = str(String(c.body.remark ?? '').replace(/\s+/g, ' '), 50, '備註', { required: false });
+  const dining = POS_DINING.includes(c.body.dining) ? c.body.dining : fail(400, '請選擇內用或外帶');
+  const payMethod = POS_PAY.includes(c.body.payMethod) ? c.body.payMethod : fail(400, '請選擇付款方式');
+  const total = lines.reduce((s, l) => s + l.price * l.qty, 0);
+  let cashReceived;
+  if (payMethod === '現金') {
+    cashReceived = int(c.body.cashReceived, 0, 100000, '收款金額');
+    if (cashReceived < total) fail(400, `收款金額不足，還差 ${total - cashReceived} 元`);
+  }
+  const now = new Date().toISOString();
+  const o = {
+    id: nextId('order'), source: 'pos', userId: c.user.id, customerName: `現場${dining}`, items: lines, remark,
+    subtotal: total, pointsUsed: 0, total, pointsEarned: 0,
+    pickupTime: toHHMM(st.now), date: st.date, status: S.ACCEPTED, number: nextNumber(st.date),
+    rejectReason: '', rated: false, createdAt: now,
+    history: [{ status: S.PENDING, at: now }, { status: S.ACCEPTED, at: now }],
+    dining, payMethod, ...(cashReceived !== undefined ? { cashReceived } : {}),
+  };
+  db.orders.push(o);
+  save(); emitOrder(o); emitSlots();
+  c.status = 201;
+  return o;
+}, 'boss');
+
 // 老闆：訂單
 route('GET', '/api/boss/orders', () => {
   const today = taipeiNow().date;
@@ -525,8 +613,7 @@ route('POST', '/api/boss/orders/:id/accept', (c) => {
     expireOrders();
     fail(400, '這筆訂單的取餐時間已經過了，系統已自動取消');
   }
-  const n = db.orders.filter((x) => x.date === o.date && x.number).length + 1;
-  o.number = 'A' + String(n).padStart(2, '0');
+  o.number = nextNumber(o.date);
   setStatus(o, S.ACCEPTED);
   save(); emitOrder(o);
   return o;
@@ -538,7 +625,7 @@ route('POST', '/api/boss/orders/:id/reject', (c) => {
   o.rejectReason = str(c.body.reason, 50, '拒絕原因', { required: false }) || '店家無法接單';
   setStatus(o, S.REJECTED);
   refund(o);
-  save(); emitOrder(o);
+  save(); emitOrder(o); emitSlots();
   return o;
 }, 'boss');
 
@@ -549,8 +636,8 @@ route('POST', '/api/boss/orders/:id/status', (c) => {
   else if (to === S.PICKED && o.status === S.READY) {
     setStatus(o, S.PICKED);
     const u = db.users.find((x) => x.id === o.userId);
-    o.pointsEarned = Math.floor(o.total / db.settings.pointRate);
-    if (u && o.pointsEarned) { u.points += o.pointsEarned; emitUser(u); }
+    o.pointsEarned = o.source === 'pos' ? 0 : Math.floor(o.total / db.settings.pointRate);   // 現場單沒有會員，不發點數
+    if (o.source !== 'pos' && u && o.pointsEarned) { u.points += o.pointsEarned; emitUser(u); }
   } else fail(400, `無法從「${o.status}」改為「${to}」`);
   save(); emitOrder(o);
   return o;
@@ -561,7 +648,7 @@ route('POST', '/api/boss/orders/:id/cancel', (c) => {
   if ([S.REJECTED, S.CANCELLED].includes(o.status)) fail(400, '訂單已經結束');
   setStatus(o, S.CANCELLED);
   refund(o, { deductEarned: true });   // 退回使用的點數，並扣回這筆訂單產生的點數
-  save(); emitOrder(o);
+  save(); emitOrder(o); emitSlots();
   return o;
 }, 'boss');
 
@@ -666,7 +753,10 @@ route('PUT', '/api/boss/settings', (c) => {
   const open = toMin(b.open), close = toMin(b.close);
   if (open === null || close === null) fail(400, '營業時間格式需為 HH:MM');
   if (open >= close) fail(400, '打烊時間需晚於開店時間');
-  db.settings = { open: b.open, close: b.close, accepting: !!b.accepting, pointRate: int(b.pointRate, 1, 1000, '點數門檻') };
+  db.settings = {
+    open: b.open, close: b.close, accepting: !!b.accepting, pointRate: int(b.pointRate, 1, 1000, '點數門檻'),
+    slotCapacity: int(b.slotCapacity ?? 0, 0, SLOT_CAP_MAX, '每個時段的份數上限'),
+  };
   save(); emitMenu(); return db.settings;
 }, 'boss');
 
@@ -683,9 +773,11 @@ route('GET', '/api/boss/stats', (c) => {
   const statusCounts = {};
   for (const o of scoped) statusCounts[o.status] = (statusCounts[o.status] || 0) + 1;
   const revenue = sold.reduce((s, o) => s + o.total, 0);
+  const bySource = { online: { orders: 0, revenue: 0 }, pos: { orders: 0, revenue: 0 } };
+  for (const o of sold) { const b = bySource[o.source === 'pos' ? 'pos' : 'online']; b.orders++; b.revenue += o.total; }
   return {
     range, orders: sold.length, revenue, avgOrder: sold.length ? Math.round(revenue / sold.length) : 0,
-    pointsUsed: sold.reduce((s, o) => s + o.pointsUsed, 0), items, ratings, statusCounts,
+    pointsUsed: sold.reduce((s, o) => s + o.pointsUsed, 0), items, ratings, statusCounts, bySource,
   };
 }, 'boss');
 
@@ -779,7 +871,7 @@ route('GET', '/auth/:provider/callback', async (c) => {
 
 // ───────────────────────── 靜態檔案 ─────────────────────────
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
-const PAGES = { '/': 'index.html', '/boss': 'boss.html', '/shop': 'boss.html', '/style.css': 'style.css', '/common.js': 'common.js' };
+const PAGES = { '/': 'index.html', '/boss': 'boss.html', '/shop': 'boss.html', '/pos': 'pos.html', '/style.css': 'style.css', '/common.js': 'common.js' };
 
 async function serveStatic(pathname, res) {
   let file = null;

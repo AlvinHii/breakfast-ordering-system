@@ -212,14 +212,19 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     // 僅在本次測試專屬 schema 模擬舊版結構。
     await imported.pool.query(`ALTER TABLE "${importedSchema}".menu DROP COLUMN sold_out_date`);
     await imported.pool.query(`ALTER TABLE "${importedSchema}".orders DROP COLUMN remark`);
+    await imported.pool.query(`ALTER TABLE "${importedSchema}".settings DROP COLUMN slot_capacity`);
+    await imported.pool.query(`ALTER TABLE "${importedSchema}".orders DROP COLUMN requested_time`);
+    await imported.pool.query(`ALTER TABLE "${importedSchema}".orders DROP COLUMN source, DROP COLUMN dining, DROP COLUMN pay_method, DROP COLUMN cash_received`);
     await imported.pool.query(`UPDATE "${importedSchema}".system_state SET value='1'::jsonb WHERE key='schema_version'`);
     const upgraded = await start(importedSchema);
     assert.equal((await api('/api/me', { instance: upgraded, cookie: customer })).value.points, 2);
     const orders = (await api('/api/my/orders', { instance: upgraded, cookie: customer })).value;
     assert.equal(orders.length, 2);
     assert.equal(orders[0].remark, '');
+    assert.ok(orders.every(order => order.source === 'online'));
     const version = await imported.pool.query(`SELECT value FROM "${importedSchema}".system_state WHERE key='schema_version'`);
-    assert.equal(version.rows[0].value, 3);
+    assert.equal(version.rows[0].value, 4);
+    assert.equal((await imported.pool.query(`SELECT slot_capacity FROM "${importedSchema}".settings`)).rows[0].slot_capacity, 0);
     await stop(upgraded);
   });
   await t.test('production replaces public admin password, disables demo login and sends secure cookies', async () => {
@@ -243,5 +248,90 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.equal(response.status, 200);
     assert.match(response.headers.get('set-cookie'), /; Secure/);
     await stop(production);
+  });
+  await t.test('pickup slot capacity blocks full 15-minute slots, frees cancelled portions and survives restart', async () => {
+    const settings = { open: '00:00', close: '23:59', accepting: true, pointRate: 30 };
+    await api('/api/boss/settings', { cookie: boss, method: 'PUT', body: { ...settings, slotCapacity: 201 }, status: 400 });
+    await api('/api/boss/settings', { cookie: customer, method: 'PUT', body: { ...settings, slotCapacity: 4 }, status: 403 });
+    await api('/api/boss/settings', { cookie: boss, method: 'PUT', body: { ...settings, slotCapacity: 4 } });
+    // 09:00 時段已有一筆已取餐訂單（3 份）；已取消的訂單不佔名額。
+    let shop = (await api('/api/menu')).value.shop;
+    assert.equal(shop.slotCapacity, 4);
+    assert.equal(shop.slotMinutes, 15);
+    assert.equal(shop.slotLoad['09:00'], 3);
+    const portions = (qty, pickupTime) => ({ ...orderBody, pickupTime, items: [{ ...orderBody.items[0], qty }] });
+    const full = await api('/api/orders', { cookie: customer, body: portions(2, '09:10'), status: 409 });
+    assert.match(full.value.error, /09:00–09:14 的取餐時段已滿（剩 1 份.*最近可取餐時間為 09:15/);
+    const last = (await api('/api/orders', { cookie: customer, body: portions(1, '09:05'), status: 201 })).value;
+    assert.equal((await api('/api/menu')).value.shop.slotLoad['09:00'], 4);
+    await api('/api/orders', { cookie: customer, body: portions(2, '09:15'), status: 201 });
+    await api(`/api/orders/${last.id}/cancel`, { cookie: customer, body: {} });
+    shop = (await api('/api/menu')).value.shop;
+    assert.equal(shop.slotLoad['09:00'], 3);
+    assert.equal(shop.slotLoad['09:15'], 2);
+    // 只剩 1 份時，兩張同時送出的訂單只有一張成功。
+    const responses = await Promise.all([1, 2].map(() => fetch(app.url + '/api/orders', {
+      method: 'POST', headers: { Cookie: customer, 'Content-Type': 'application/json' }, body: JSON.stringify(portions(1, '09:10')),
+    })));
+    assert.deepEqual(responses.map(r => r.status).sort(), [201, 409]);
+    await stop(app);
+    app = await start();
+    assert.equal((await api('/api/boss/settings', { cookie: boss })).value.slotCapacity, 4);
+    assert.equal((await api('/api/menu')).value.shop.slotLoad['09:00'], 4);
+    const stored = await storage.pool.query(`SELECT slot_capacity FROM "${schema}".settings`);
+    assert.equal(stored.rows[0].slot_capacity, 4);
+  });
+  await t.test('full slots shift the pickup time with the customer recorded original choice', async () => {
+    // 09:00 時段已滿：顧客原選 09:10，前端順延到 09:15 後送出，訂單保留原選時間。
+    await api('/api/orders', { cookie: customer, body: { ...orderBody, items: [{ ...orderBody.items[0], qty: 1 }], pickupTime: '09:10' }, status: 409 });
+    const shifted = (await api('/api/orders', { cookie: customer, body: { ...orderBody, items: [{ ...orderBody.items[0], qty: 1 }], pickupTime: '09:15', requestedTime: '09:10' }, status: 201 })).value;
+    assert.equal(shifted.pickupTime, '09:15');
+    assert.equal(shifted.requestedTime, '09:10');
+    await api('/api/orders', { cookie: customer, body: { ...orderBody, items: [{ ...orderBody.items[0], qty: 1 }], pickupTime: '09:20', requestedTime: '09:25' }, status: 400 });
+    await stop(app);
+    app = await start();
+    const mine = (await api('/api/my/orders', { cookie: customer })).value;
+    assert.equal(mine.find(order => order.id === shifted.id).requestedTime, '09:10');
+    assert.equal(mine.filter(order => order.requestedTime).length, 1);
+  });
+  await t.test('counter POS orders are paid, numbered, counted in slots and never award points', async () => {
+    const item = (await api('/api/menu')).value.menu.find(m => m.id === 4);
+    const line = { ...orderBody.items[0], qty: 2, price: 1 };   // 前端送的價格不採用，伺服器重新計價
+    const pos = (body, status = 201, cookie = boss) => api('/api/pos/orders', { cookie, body, status });
+    await pos({ items: [line], dining: '內用', payMethod: '現金', cashReceived: 500 }, 403, customer);
+    const short = await pos({ items: [line], dining: '內用', payMethod: '現金', cashReceived: 10 }, 400);
+    assert.match(short.value.error, /收款金額不足/);
+    await pos({ items: [line], payMethod: '現金', cashReceived: 500 }, 400);
+    await pos({ items: [line], dining: '內用', payMethod: '信用卡' }, 400);
+    const before = (await api('/api/menu')).value.shop.slotLoad['08:00'] || 0;
+    const cash = (await pos({ items: [line], dining: '內用', payMethod: '現金', cashReceived: 500, remark: '不要切' })).value;
+    assert.equal(cash.source, 'pos');
+    assert.equal(cash.status, '已接單');
+    assert.match(cash.number, /^A\d{2}$/);
+    assert.equal(cash.total, item.price * 2);
+    assert.equal(cash.cashReceived, 500);
+    assert.equal(cash.pickupTime, '08:00');
+    const mobile = (await pos({ items: [{ type: 'combo', ref: 1, qty: 1, parts: [{}, { '冰塊': ['去冰'], '甜度': ['半糖'] }] }], dining: '外帶', payMethod: '行動支付' })).value;
+    assert.equal(mobile.payMethod, '行動支付');
+    assert.equal(mobile.cashReceived, undefined);
+    assert.notEqual(mobile.number, cash.number);
+    // 現場單算進時段份數，不出現在顧客的訂單裡
+    assert.equal((await api('/api/menu')).value.shop.slotLoad['08:00'], before + 3);
+    assert.ok((await api('/api/my/orders', { cookie: customer })).value.every(order => order.source !== 'pos'));
+    // 走完製作流程也不發點數給任何人
+    const bossPoints = (await api('/api/me', { cookie: boss })).value.points;
+    await api(`/api/boss/orders/${cash.id}/status`, { cookie: boss, body: { status: '製作完成' } });
+    const picked = (await api(`/api/boss/orders/${cash.id}/status`, { cookie: boss, body: { status: '已取餐' } })).value;
+    assert.equal(picked.pointsEarned, 0);
+    assert.equal((await api('/api/me', { cookie: boss })).value.points, bossPoints);
+    const stats = (await api('/api/boss/stats?range=today', { cookie: boss })).value;
+    assert.equal(stats.bySource.pos.orders, 2);
+    assert.equal(stats.bySource.pos.revenue, cash.total + mobile.total);
+    await stop(app);
+    app = await start();
+    const stored = (await api('/api/boss/orders', { cookie: boss })).value.find(order => order.id === cash.id);
+    assert.deepEqual([stored.source, stored.dining, stored.payMethod, stored.cashReceived, stored.remark], ['pos', '內用', '現金', 500, '不要切']);
+    const row = await storage.pool.query(`SELECT source, pay_method FROM "${schema}".orders WHERE id = $1`, [mobile.id]);
+    assert.deepEqual(row.rows[0], { source: 'pos', pay_method: '行動支付' });
   });
 });

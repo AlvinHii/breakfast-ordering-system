@@ -1,27 +1,39 @@
 # PostgreSQL 實作說明
 
-> v3 公開部署更新（2026/11/16）：照片已改存 PostgreSQL `photos` 表，不依賴主機暫存檔案；保留單張 2 MB 上限並自動匯入本機舊照片。共 9 張資料表。正式環境停用預設 demo 登入，替換老闆公開預設密碼，並設定 HTTPS Secure cookie。部署以 [DEPLOYMENT.md](DEPLOYMENT.md) 為準；下方 v1/v2 文字保留先前整合紀錄。
+目前資料庫版本為 **v4**，共 9 張資料表。啟動時自動從舊版升級，不重建資料表，也不重設帳號、訂單與點數。部署設定見 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
-## 本次變更
+## 版本
 
-保留原顧客與老闆前端、API 網址及訂單流程。以 PostgreSQL 取代 JSON 檔案及尚未交付的 SQLite 初稿。`config.js` 讀取專案資料夾 `.env`，`storage.js` 處理 PostgreSQL 連線、交易及資料對應，`database/schema.sql` 定義版本 1 的資料表。
+| 版本 | 新增內容 | 舊資料的預設值 |
+|---|---|---|
+| v1 | 帳號、菜單、套餐、訂單、評價、登入狀態、設定、系統狀態 8 張表 | — |
+| v2 | `menu.sold_out_date`（今日售完）、`orders.remark`（訂單備註） | 未售完、空字串 |
+| v3 | `photos` 表，照片改存資料庫 | 自動匯入本機 `uploads/` 的舊照片 |
+| v4 | `settings.slot_capacity`（時段容量，0–200）、`orders.requested_time`（順延前的原選時間）；櫃檯 POS 用的 `orders.source`、`dining`、`pay_method`、`cash_received` | 容量 0（不限制）、來源 `online`、其餘空值 |
+
+v3 起正式環境停用預設 demo 登入、替換老闆的公開預設密碼，並設定 HTTPS Secure cookie。
+
+## 架構
+
+保留原顧客與老闆前端、API 網址及訂單流程。以 PostgreSQL 取代 JSON 檔案。`config.js` 讀取專案資料夾 `.env`，`storage.js` 處理 PostgreSQL 連線、交易及資料對應，`database/schema.sql` 定義建表與各版本的升級。
 
 預設使用獨立的 `breakfast_shop` schema，不會修改 `public` 或其他專案。可透過 `DB_SCHEMA` 指定其他 schema，僅接受小寫英文字母開頭及英數底線，最長 63 字元。
 
-本分支以組長最新 main 為基底，保留 Iteration 2 的歷史報表、今日售完、再點一次、備註與前端樣式。資料庫版本為 v2：在 v1 表上追加 `menu.sold_out_date` 及 `orders.remark`，不刪除原表或重設帳號、訂單、點數。舊 JSON 沒有備註時預設空字串；售完日期以台北日期判斷，隔日自動恢復。
+售完日期以台北日期判斷，隔日自動恢復。各時段的剩餘份數由訂單即時加總，不另存欄位，避免和訂單狀態不同步。
 
 ## 資料表
 
 | 資料表 | 儲存內容／限制 |
 |---|---|
 | users | 帳號、角色、點數、第三方身分及加鹽密碼雜湊；帳號不分大小寫唯一，點數不可負數 |
-| menu | 餐點名稱、價格、分類、說明、圖片路徑、上下架及 JSONB 選項群組 |
+| menu | 餐點名稱、價格、分類、說明、圖片路徑、上下架、今日售完日期及 JSONB 選項群組 |
 | combos | 套餐名稱、價格、圖片路徑、上下架與 JSONB 組合內容 |
-| orders | 顧客外鍵、各金額欄位、狀態、預約時間、每日序號及 JSONB 餐點快照／歷程 |
+| orders | 顧客外鍵、各金額欄位、狀態、預約時間、每日序號、備註及 JSONB 餐點快照／歷程；v4 起含來源、原選取餐時間、內用外帶、付款方式與現金收款 |
 | ratings | 訂單與顧客外鍵、餐點參照、0–5 星及留言；同訂單同品項不可重複 |
 | sessions | 登入 token、顧客外鍵與到期毫秒，重啟後保留登入狀態 |
-| settings | 營業起訖時間、接單開關、點數門檻，單筆設定 |
+| settings | 營業起訖時間、接單開關、點數門檻、時段容量上限，單筆設定 |
 | system_state | schema 版本、初始化標記及舊程式各類 ID 計數器 |
+| photos | 照片二進位內容、格式與建立時間；檔名隨機，單張 2 MB 以內 |
 
 `orders.user_id → users.id`；`ratings.order_id → orders.id`；`ratings.user_id`、`sessions.user_id → users.id`。
 
@@ -44,7 +56,7 @@
 5. 任一資料違反約束時，整批匯入回滾；修正舊檔後可重試。原 JSON 不修改、不刪除。
 6. 已初始化時忽略舊檔，以資料庫為準。重新部署不會清空資料。
 
-目前目錄若沒有舊資料，會加入原始示範資料；其他資料夾的舊 JSON 不會自動搜尋或上傳。照片仍需另外帶到持久的 `UPLOAD_DIR`，本次不是照片雲端化。
+目前目錄若沒有舊資料，會加入原始示範資料；其他資料夾的舊 JSON 不會自動搜尋或上傳。`uploads/` 內的舊照片會在啟動時匯入 `photos` 表，原檔保留。
 
 ## 設定及操作
 
@@ -72,7 +84,7 @@ SELECT id, username, role, points FROM breakfast_shop.users ORDER BY id;
 
 `npm test` 連到實際 PostgreSQL，在 `test_breakfast_隨機字串` 建立隔離測試區。測試內容含：註冊登入、權限、菜單套餐與設定、下單、提交後 SSE、接單取號、製作與取餐、點數、評價、營收、同時折抵、取消退款、資料庫約束回滾、服務重啟及舊 JSON 一次性匯入。
 
-另外驗證今日售完重啟後保留、停售單點及相關套餐、訂單備註持久化、歷史營收報表，以及既有 v1 schema 升級 v2 後資料不重設。再點一次仍使用組長原有的前端購物車邏輯，送單時由相同的 API 重新驗價、檢查售完與寫入資料庫。
+另外驗證今日售完重啟後保留、停售單點及相關套餐、訂單備註持久化、歷史營收報表，以及 v1 schema 一路升級到 v4 後資料不重設。v4 另測時段容量（額滿、順延、取消釋放名額、兩張訂單同時搶最後一份）與櫃檯 POS（權限、收款不足、收款金額、不發點數、重啟後付款資料仍在）。
 
 測試結束只刪除本次產生的測試 schema。若強制中斷測試導致未清理，可先確認其名稱與用途，再由資料庫管理員清除；不會影響正式 `breakfast_shop`。
 
