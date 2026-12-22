@@ -56,10 +56,10 @@ const STATUS_CLASS = { 待接單: 'st-pending', 已接單: 'st-accepted', 製作
 const statusTag = (s) => `<span class="status ${STATUS_CLASS[s] || ''}">${esc(s === '已接單' ? '已接單・製作中' : s)}</span>`;
 const starText = (avg) => { const n = Math.round(avg); return '★'.repeat(n) + '☆'.repeat(5 - n); };
 const timeOf = (iso) => new Date(iso).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Taipei' });
-const lineText = (l) => `${esc(l.name)}${l.note ? `（${esc(l.note)}）` : ''} x ${l.qty}`;
+const lineText = (l) => `${esc(l.name)}${l.note ? `（${esc(l.note)}）` : ''} x&nbsp;${l.qty}`;
 const thumb = (photo, name, cls = 'ph') => photo
   ? `<img class="${cls}" src="${esc(photo)}" alt="${esc(name)}" loading="lazy">`
-  : `<div class="${cls} ph-empty">${esc(String(name || '?').slice(0, 1))}</div>`;
+  : `<div class="${cls} ph-empty">無照片</div>`;
 
 // 客製選項：算加價與顯示文字（和伺服器的 resolveChoices 一致，伺服器會再檢查一次）
 const GROUP_HINT = { one: '必選一項', maybe: '可不選，最多一項', many: '可複選' };

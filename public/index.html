@@ -6,7 +6,7 @@
 <title>北寧路早餐店｜線上點餐</title>
 <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body class="shop">
 <header class="top">
   <h1>北寧路早餐店</h1>
   <nav>
@@ -20,7 +20,7 @@
 
 <div class="wrap">
   <div id="view-menu" class="layout">
-    <section id="menu"></section>
+    <section><div class="catnav" id="catnav" role="group" aria-label="跳到分類"></div><div id="menu"></div></section>
     <aside><div class="panel" id="cart"></div></aside>
   </div>
   <div id="view-orders" class="hidden">
@@ -110,28 +110,26 @@ function renderUser() {
 }
 
 // ─────────── 菜單 ───────────
-function ratingLine(ref) {
-  const r = data.ratings[ref];
-  return r ? `<span class="stars">★</span> ${r.avg.toFixed(1)} <span class="muted">(${r.count})</span>` : `<span class="muted">尚無評價</span>`;
-}
-function card(type, x) {
-  const ref = `${type}:${x.id}`;
-  const hot = data.popular.includes(ref);
-  return `<div class="card${x.soldOut ? ' sold-out' : ''}" onclick="openItem('${type}',${x.id})">
-    ${x.soldOut ? '<span class="badge badge-sold">今日售完</span>' : hot ? '<span class="badge">本月熱門</span>' : ''}
-    ${thumb(x.photo, x.name)}
-    <div class="body">
-      <div class="spread"><span class="name">${esc(x.name)}</span><span class="price">${money(x.price)}</span></div>
-      <div class="muted">${type === 'combo' ? esc(x.contents.map((i) => `${i.name}x${i.qty}`).join('＋')) : esc(x.desc)}</div>
-      <div style="margin-top:4px;font-size:.88rem">${ratingLine(ref)}</div>
-    </div></div>`;
+// 一道餐點一行：品名⋯⋯價格，下面是內容說明；有評價才顯示星等，有照片才放小圖
+function menuRow(type, x) {
+  const ref = `${type}:${x.id}`, r = data.ratings[ref];
+  const sub = type === 'combo' ? x.contents.map((i) => i.name + (i.qty > 1 ? ` x ${i.qty}` : '')).join('＋') : (x.desc === x.name ? '' : x.desc);
+  const tag = x.soldOut ? '<span class="badge badge-sold">今日售完</span>' : data.popular.includes(ref) ? '<span class="badge">本月熱門</span>' : '';
+  return `<button type="button" class="mi${x.soldOut ? ' sold-out' : ''}" onclick="openItem('${type}',${x.id})">
+    ${x.photo ? thumb(x.photo, x.name) : ''}
+    <span class="txt">
+      <span class="top"><span class="name">${esc(x.name)}</span>${tag}<span class="dots"></span><span class="price">${money(x.price)}</span></span>
+      ${sub ? `<span class="muted sub">${esc(sub)}</span>` : ''}
+      ${r ? `<span class="muted sub"><span class="stars">★</span> ${r.avg.toFixed(1)}（${r.count} 則）</span>` : ''}
+    </span></button>`;
 }
 function renderMenu() {
-  const cats = [...new Set(data.menu.map((m) => m.category))];
-  $('#menu').innerHTML =
-    (data.combos.length ? `<div class="cat">套餐</div><div class="grid">${data.combos.map((c) => card('combo', c)).join('')}</div>` : '')
-    + cats.map((c) => `<div class="cat">${esc(c)}</div><div class="grid">${data.menu.filter((m) => m.category === c).map((m) => card('item', m)).join('')}</div>`).join('')
-    || '<div class="empty">目前沒有上架的餐點</div>';
+  const groups = [...new Set(data.menu.map((m) => m.category))].map((c) => [c, data.menu.filter((m) => m.category === c).map((m) => menuRow('item', m))]);
+  if (data.combos.length) groups.unshift(['套餐', data.combos.map((c) => menuRow('combo', c))]);
+  $('#catnav').innerHTML = groups.length > 1 ? groups.map(([c], i) => `<button type="button" onclick="document.getElementById('cat${i}').scrollIntoView({behavior:'smooth'})">${esc(c)}</button>`).join('') : '';
+  $('#menu').innerHTML = groups.length
+    ? `<div class="sheet">${groups.map(([c, rows], i) => `<section id="cat${i}"><h2 class="cat">${esc(c)}</h2><div class="mlist">${rows.join('')}</div></section>`).join('')}</div>`
+    : '<div class="empty">目前沒有上架的餐點</div>';
 }
 
 let dlgQty = 1, dlgCtx = null;
@@ -170,7 +168,7 @@ async function openItem(type, id) {
   $('#itemBody').innerHTML = `
     ${x.photo ? `<img class="hero" src="${esc(x.photo)}" alt="${esc(x.name)}">` : ''}
     <div class="spread" style="margin-top:10px"><h2>${esc(x.name)}</h2><b class="price" style="color:var(--accent);font-size:1.2rem">${money(x.price)}</b></div>
-    <p>${esc(x.desc) || '<span class="muted">沒有說明</span>'}</p>
+    ${x.desc && x.desc !== x.name ? `<p>${esc(x.desc)}</p>` : ''}
     ${type === 'combo' ? `<p class="muted">內容：${esc(x.contents.map((i) => `${i.name} x ${i.qty}`).join('、'))}</p>` : ''}
     ${x.soldOut ? `<div class="err">${type === 'combo' ? `套餐內的「${esc(x.contents.filter((i) => i.soldOut).map((i) => i.name).join('、'))}」今日已售完` : '這道餐點今日已售完'}，明天再來吧！</div>` : `
     ${optHtml}
@@ -211,6 +209,12 @@ const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m %
 // 可選的取餐時間。老闆有設定時段容量時，算出每個時間所在時段還剩幾份；
 // 份數不夠放下這張訂單時，自動順延到最近有名額的時間（shift），送出前在確認視窗告訴顧客
 let lastSlots = [];
+// 手機底部的「查看訂單」列：購物車已經在畫面上就收起來，才不會蓋住送出按鈕
+let cartInView = false;
+new IntersectionObserver(([e]) => {
+  cartInView = e.isIntersecting;
+  $('#cartBar').classList.toggle('show', !cartInView && cart.length > 0 && !$('#view-menu').classList.contains('hidden'));
+}, { rootMargin: '0px 0px -90px 0px' }).observe($('#cart'));
 function pickupSlots() {
   const s = data.shop;
   if (!s.canOrder) return (lastSlots = []);
@@ -257,7 +261,7 @@ function renderCart() {
     : '<p class="muted">點選餐點加入訂單</p>'}
     <label>預定取餐時間</label>
     ${open.length ? `<select id="pickSel">${slots.map((x) => `<option value="${x.time}" ${x.none ? 'disabled' : ''} ${x.time === prevPick ? 'selected' : ''}>${slotLabel(x)}</option>`).join('')}</select>
-    ${data.shop.slotCapacity ? `<div class="muted">每 ${data.shop.slotMinutes} 分鐘最多 ${data.shop.slotCapacity} 份（套餐 1 個算 1 份）；額滿的時段會自動順延到最近有名額的時間</div>` : ''}`
+    ${data.shop.slotCapacity ? `<div class="muted">店裡每 ${data.shop.slotMinutes} 分鐘最多做 ${data.shop.slotCapacity} 份，選到額滿的時間會自動往後排</div>` : ''}`
     : `<div class="muted">${esc(slots.length ? '今天剩下的取餐時段都已額滿，請減少份數或改天再來' : data.shop.reason)}</div>`}
     ${maxPts > 0 ? `<label>使用點數折抵（1 點 = 1 元，可用 ${maxPts} 點）</label><input id="ptsIn" type="number" min="0" max="${maxPts}" value="${prevPts}" oninput="renderTotals()">` : ''}
     ${cart.length ? `<label for="remarkIn">訂單備註（選填）</label>
@@ -271,7 +275,7 @@ function renderCart() {
   if (typingRemark) { const r = $('#remarkIn'); if (r) { r.focus(); r.setSelectionRange(typingRemark[0], typingRemark[1]); } }
   renderTotals();
   const n = cart.reduce((s, c) => s + c.qty, 0);
-  $('#cartBar').classList.toggle('show', n > 0 && !$('#view-menu').classList.contains('hidden'));
+  $('#cartBar').classList.toggle('show', n > 0 && !cartInView && !$('#view-menu').classList.contains('hidden'));
   $('#cartBar').innerHTML = `<span>查看訂單（${n} 項）</span><span>${money(sub)}</span>`;
 }
 function usedPoints() { const v = Math.floor(Number($('#ptsIn')?.value || 0)); const max = Number($('#ptsIn')?.max || 0); return Math.max(0, Math.min(v, max)); }
@@ -292,7 +296,7 @@ function review() {
     + (used ? `<div class="line"><span>點數折抵</span><span>−${money(used)}</span></div>` : '')
     + `<div class="total"><span>合計</span><span>${money(sub - used)}</span></div>`
     + (pickChoice().shift
-      ? `<p>預定取餐時間：<b>${esc(pickChoice().shift)}</b></p><p class="err">你選的 ${esc(pickChoice().time)} 時段已滿，取餐時間順延至 ${esc(pickChoice().shift)}（多等 ${pickChoice().wait} 分鐘）。確認送出即表示同意。</p>`
+      ? `<p>預定取餐時間：<b>${esc(pickChoice().shift)}</b></p><p class="remark">你選的 ${esc(pickChoice().time)} 已經滿了，會改成 ${esc(pickChoice().shift)} 取餐，多等 ${pickChoice().wait} 分鐘。可以接受再按「確認送出」。</p>`
       : `<p>預定取餐時間：<b>${esc($('#pickSel').value)}</b></p>`)
     + (remark.trim() ? `<p>訂單備註：${esc(remark.trim())}</p>` : '')
     + `<p class="muted">送出後需等待店家接單，接單後會產生取餐號碼並通知你。</p>`;
@@ -332,7 +336,7 @@ function renderOrders() {
     <div class="order" id="o${o.id}">
       <div class="spread">
         <div>${o.number ? `<div class="muted">取餐號碼</div><div class="num">${esc(o.number)}</div>` : `<div class="muted">訂單 #${o.id}</div>`}</div>
-        <div style="text-align:right">${statusTag(o.status)}<div class="muted">${esc(o.date)} 取餐 ${esc(o.pickupTime)}</div>${o.requestedTime ? `<div class="muted">原選 ${esc(o.requestedTime)}，尖峰順延</div>` : ''}</div>
+        <div style="text-align:right">${statusTag(o.status)}<div class="muted">${o.date === data.shop.date ? '今天' : esc(o.date.slice(5).replace('-', '/'))} ${esc(o.pickupTime)} 取餐</div>${o.requestedTime ? `<div class="muted">原選 ${esc(o.requestedTime)}，尖峰順延</div>` : ''}</div>
       </div>
       ${progress(o.status)}
       <div style="margin-top:8px">${o.items.map(lineText).join('<br>')}</div>
