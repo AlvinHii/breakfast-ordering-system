@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const net = require('node:net');
 const { databaseConfig } = require('../config');
 const { Storage } = require('../storage');
 const root = path.join(__dirname, '..');
@@ -249,6 +250,18 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.equal(response.status, 200);
     assert.match(response.headers.get('set-cookie'), /; Secure/);
     await stop(production);
+  });
+  await t.test('a malformed address gets an error instead of stopping the site', async () => {
+    // fetch 會先檢查網址，所以直接用 socket 送出瀏覽器不會送的內容。
+    const answer = await new Promise((resolve, reject) => {
+      const socket = net.connect(Number(new URL(app.url).port), '127.0.0.1', () => socket.write('GET // HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'));
+      let text = '';
+      socket.on('data', chunk => { text += chunk; });
+      socket.on('close', () => resolve(text));
+      socket.on('error', reject);
+    });
+    assert.match(answer, /^HTTP\/1\.1 400 /);
+    assert.equal((await api('/healthz')).value.status, 'ok');
   });
   await t.test('login pages show demo accounts locally but never in production', async () => {
     const page = async (instance, route) => {

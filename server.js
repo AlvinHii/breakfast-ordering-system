@@ -946,6 +946,8 @@ function sendJson(res, status, data) {
 }
 
 const server = http.createServer(async (req, res) => {
+  // 任何人都能送來格式錯誤的網址，要在這裡擋下，否則整個程式會停止。
+  if (!URL.canParse(req.url, 'http://localhost')) return sendJson(res, 400, { error: '網址格式錯誤' });
   const url = new URL(req.url, 'http://localhost');
   try {
     if (req.method === 'GET' && url.pathname === '/healthz') {
