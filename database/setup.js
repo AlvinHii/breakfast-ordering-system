@@ -26,7 +26,7 @@ async function main() {
   const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
   console.log('北寧路早餐店系統｜架設設定\n');
   console.log('資料要存在哪裡？');
-  console.log('  1  簡單版：店內使用。資料存在這台電腦，不用準備資料庫；由店員用這台電腦或平板點餐。');
+  console.log('  1  簡單版：只在店裡用。資料存在這台電腦，不用準備資料庫；由店員用這台電腦或平板點餐。');
   console.log('  2  資料庫版：存在 PostgreSQL（例如 Neon）。要公開上線、讓客人自己用手機點餐時選這個。\n');
   const choice = await ask('請輸入 1 或 2：');
   const values = {};
@@ -55,7 +55,7 @@ async function main() {
   console.log(`\n設定完成：${choice === '1' ? '簡單版' : '資料庫版（PostgreSQL）'}。`);
   console.log(choice === '1' ? '之後點兩下「啟動.bat」就能開啟，也可以輸入 npm start。' : '輸入 npm start 啟動。');
   if (password) console.log('老闆密碼在第一次啟動、或原本還在用示範密碼時套用；已經改過的密碼不會被換掉。');
-  else if (!hasPassword) console.log('提醒：還沒設定老闆密碼，會使用公開的示範密碼。正式使用前請重新執行 npm run setup 設定。');
+  else if (!hasPassword) console.log('提醒：還沒設定老闆密碼，會使用公開的示範密碼。正式使用前請再執行一次設定。');
   if (values.LAN === 'on') console.log('平板請連店裡員工用的 Wi-Fi，不要把這個 Wi-Fi 的密碼給客人。Windows 詢問是否允許連線時，只勾選「私人網路」。');
   const old = ['shop.db', 'data.json'].find(name => fs.existsSync(path.join(__dirname, '..', name)));
   if (choice === '2' && old) console.log(`找到簡單版的 ${old}：如果資料庫是空的，第一次啟動會自動搬進去，原檔保留。`);
