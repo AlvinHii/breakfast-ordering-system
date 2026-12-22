@@ -1,5 +1,7 @@
 # PostgreSQL 實作說明
 
+本文件說明資料庫版。架設時也可以選簡單版（JSON 檔），不需要資料庫，差異見 [README.md](README.md)。
+
 目前資料庫版本為 **v4**，共 9 張資料表。啟動時自動從舊版升級，不重建資料表，也不重設帳號、訂單與點數。部署設定見 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
 ## 版本
@@ -15,7 +17,7 @@ v3 起正式環境停用預設 demo 登入（登入畫面也不顯示示範帳�
 
 ## 架構
 
-保留原顧客與老闆前端、API 網址及訂單流程。以 PostgreSQL 取代 JSON 檔案。`config.js` 讀取專案資料夾 `.env`，`storage.js` 處理 PostgreSQL 連線、交易及資料對應，`database/schema.sql` 定義建表與各版本的升級。
+保留原顧客與老闆前端、API 網址及訂單流程。資料庫版以 PostgreSQL 保存資料；簡單版由 `storage-json.js` 以相同的方法讀寫 `data.json`。`config.js` 讀取專案資料夾 `.env`，`storage.js` 處理 PostgreSQL 連線、交易及資料對應，`database/schema.sql` 定義建表與各版本的升級。
 
 預設使用獨立的 `breakfast_shop` schema，不會修改 `public` 或其他專案。可透過 `DB_SCHEMA` 指定其他 schema，僅接受小寫英文字母開頭及英數底線，最長 63 字元。
 
@@ -51,7 +53,7 @@ v3 起正式環境停用預設 demo 登入（登入畫面也不顯示示範帳�
 
 1. 停止舊服務，備份 `data.json` 與 `uploads/`。
 2. 將 `data.json` 放在本專案 `server.js` 旁。也可指定 `LEGACY_DATA_FILE`。
-3. 在 `.env` 設定 `DATABASE_URL`，執行 `npm run db:migrate`。
+3. 執行 `npm run setup` 選 2 並貼上連線網址，再執行 `npm run db:migrate`。
 4. 空資料庫才會讀取舊 JSON；保留帳號 ID、密碼雜湊、訂單、點數、評價及 session。舊 `options` 轉為選項群組，ID 計數器提升到不低於現存最大 ID。
 5. 任一資料違反約束時，整批匯入回滾；修正舊檔後可重試。原 JSON 不修改、不刪除。
 6. 已初始化時忽略舊檔，以資料庫為準。重新部署不會清空資料。

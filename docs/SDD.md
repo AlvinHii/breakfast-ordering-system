@@ -15,7 +15,7 @@
 | 0.2 | Iteration 2 功能與實作說明 | 2026/10/27 |
 | 0.3 | Iteration 2：新增歷史訂單與營收報表（FR-15）、今日售完（FR-16）、再點一次（FR-17）、訂單備註（FR-18）的介面、畫面、資料與類別設計 | 2026/11/15 |
 | 0.4 | 第 1 節更新 Render＋Neon、第 2／3 節補交易與提交後推播、第 5 節實體資料表及照片、第 6 節 Storage 類別、第 7 節部署及第 8 節新設計決策；保留既有介面、截圖與流程；新增項目統一歸入 Iteration 2 | 2026/11/17 |
-| 0.5 | Iteration 3：第 1 節改為 C4 Level 1 系統情境圖與 Level 2 容器圖；新增取餐時段容量上限與額滿自動順延（FR-22）的介面、流程、畫面（UI-12）、資料（schema v4）、類別與設計議題 11；新增櫃檯 POS 點餐（FR-23）的介面、畫面（UI-13）、訂單欄位與設計議題 12、點餐流程圖；菜單改為列表版面並重拍全部截圖；更新測試紀錄、部署設定與 CI/CD | 2026/12/22 |
+| 0.5 | Iteration 3：第 1 節改為 C4 Level 1 系統情境圖與 Level 2 容器圖；新增取餐時段容量上限與額滿自動順延（FR-22）的介面、流程、畫面（UI-12）、資料（schema v4）、類別與設計議題 11；新增櫃檯 POS 點餐（FR-23）的介面、畫面（UI-13）、訂單欄位與設計議題 12、點餐流程圖；新增架設時選擇儲存方式（FR-24）的 JsonStorage 與設計議題 13、列印今日帳單（FR-25）的介面與畫面（UI-14）；菜單改為列表版面並重拍全部截圖；更新測試紀錄、部署設定與 CI/CD | 2026/12/22 |
 
 ---
 
@@ -53,8 +53,11 @@
 | 顧客網頁 Customer Web UI | HTML／CSS／JavaScript（index.html、common.js） | 菜單、購物車、預約取餐（顯示時段剩餘份數）、我的訂單、評價 |
 | 老闆後台 Boss Dashboard | HTML／CSS／JavaScript（boss.html、common.js） | 接單與製作清單、餐點與套餐、營業與時段容量設定、統計與歷史報表 |
 | 櫃檯 POS | HTML／CSS／JavaScript（pos.html、common.js） | 老闆帳號登入；平板全螢幕點餐、內用外帶、現金找零與行動支付模擬、取餐號碼與收據 |
+| 今日帳單 | HTML／CSS／JavaScript（bill.html、common.js） | 老闆帳號登入；當日營業額、付款方式、訂單明細，列印成 A4 |
 | 後端 API 與推播服務 | Node.js 24（server.js、storage.js），部署於 Render Free | REST JSON API、角色權限、訂單規則、點數與時段容量檢查、SSE 即時推播、OAuth 授權碼交換 |
 | 雲端資料庫 | Neon PostgreSQL（schema breakfast_shop） | 帳號、登入狀態、菜單、套餐、訂單、評價、營業設定與照片 |
+
+上圖是正式網站的部署方式，今日帳單由老闆後台與櫃檯 POS 開啟，圖上不另外畫出。架設時若選簡單版（FR-24），雲端資料庫改為後端所在電腦上的 `data.json` 與 `uploads/`，其他容器相同。
 
 圖檔原始檔為 `docs/diagrams/c4-diagrams.html`，修改後依檔案開頭的指令重新輸出 PNG。
 
@@ -99,7 +102,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | 事件串流 | 即時推播模組 | common.js `connectEvents()`（顧客頁、老闆後台、櫃檯 POS 共用） | GET /api/events（text/event-stream） | cookie | `order`、`me`、`menu` 事件 | 訂單變動推給老闆與該顧客；點數變動推給本人；菜單或設定變動推給所有連線；有設定時段容量時，新訂單、拒絕、取消、逾時取消也送 `menu` 事件讓頁面重算剩餘份數；每 25 秒送心跳 |
 
-### 2.5 老闆後台與櫃檯 POS（FR-9～FR-16、FR-22、FR-23）
+### 2.5 老闆後台與櫃檯 POS（FR-9～FR-16、FR-22、FR-23、FR-25）
 
 | 介面名稱 | 介面提供者 | 介面使用者 | 連結方式 | 輸入資料 | 輸出資料 | 介面描述 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -116,6 +119,7 @@
 | 營業設定 | 設定模組 | 後台 `saveSettings()` | GET、PUT /api/boss/settings | open、close、accepting、pointRate、slotCapacity | 設定 | 打烊需晚於開店；點數門檻 1–1000 元；時段容量 0–200 份（0 為不限制） |
 | 銷售統計 | 統計與評價模組 | 後台 `loadStats()` | GET /api/boss/stats?range=today、month、all | range | 有效訂單數、營業額、客單價、點數折抵、銷售排行、各狀態數、評價分布、bySource（線上／現場的單數與營業額） | 有效訂單為已接單、製作完成、已取餐 |
 | 歷史報表 | 統計與評價模組 | 後台 `loadHistory()` | GET /api/boss/history?from=YYYY-MM-DD&to=YYYY-MM-DD | from、to | 區間摘要（有效訂單數、營業額、客單價、點數折抵、各狀態數）、每日營業額、訂單明細（最多 500 筆）與是否截斷 | 區間最多 366 天；日期格式錯誤或順序顛倒回 400；CSV 由前端 `historyCsv()` 依回傳明細產生 |
+| 今日帳單 | 統計與評價模組 | 帳單頁 `load()` | GET /api/boss/daily-bill | — | date、readAt（讀取時間）、printedBy、營業時間、summary（有效訂單、份數、小計、折抵、營業額，以及線上、現金、行動支付、未取餐的單數與金額，待接單／已取消／已拒絕單數）、items（各餐點份數與金額）、orders（當日全部訂單，依下單順序） | 只含台北時間當天的訂單；有效訂單的定義和銷售統計相同；餐點名稱與價格取訂單成立時的內容 |
 
 ### 2.6 後端內部介面
 
@@ -131,6 +135,8 @@
 | 資料庫交易 | Storage.transaction() | withState()、初始化、維護工具 | 非同步函式 | client callback | 提交結果或拋錯 | BEGIN、advisory_xact_lock、transaction-local search_path、COMMIT／ROLLBACK |
 | 讀寫快照 | Storage.load()／save() | withState() | 非同步函式 | client、state、previous | 業務資料 | 查詢資料表，僅更新異動資料列；參數化 SQL |
 | 照片保存與讀取 | Storage.putPhoto()／getPhoto() | 上傳路由／靜態服務 | 非同步函式 | 名稱、格式、Buffer | 圖片資料或 URL | 保留 /uploads/ 網址，資料來自 photos |
+| 儲存方式選擇 | Config.storageKind() | server.js 啟動、check.js | 函式呼叫 | STORAGE、DATABASE_URL、NODE_ENV | `json` 或 `postgres` | 沒有 STORAGE 但有 DATABASE_URL 時為 postgres；都沒有時提示執行設定；正式環境不接受 json |
+| 簡單版存取 | JsonStorage（和 Storage 相同的方法） | withState()、上傳路由、靜態服務 | 非同步函式 | 同 Storage | 同 Storage | transaction() 成功才呼叫 write()：寫入 `data.json.tmp`、fsync 後改名；檔案被短暫占用時重試 |
 
 ### 2.7 錯誤回應
 
@@ -282,13 +288,14 @@ sequenceDiagram
 | 送出後想改餐點 | 目前沒有直接編輯已送訂單功能 | 待接單可取消後重下，其他狀態聯絡店家 |
 | 資料庫寫入失敗 | 回傳失敗，不應收到成功通知 | 交易回滾，不改回 JSON 或假示範資料繼續執行 |
 | 網路中斷、送單結果不明 | 先恢復連線並查「我的訂單」再決定是否重送 | 系統沒有重複送單防護，手動重送可能建立兩筆訂單 |
+| 簡單版資料檔損壞或磁碟已滿 | 無法開啟網站或回傳失敗 | 啟動時停止並提示用備份還原，不覆寫原檔；寫入失敗時保留上一次成功的檔案 |
 | 瀏覽器未授權通知或限制音效 | 仍可查看頁面內訂單狀態 | 背景通知與音效依瀏覽器設定；SSE 斷線後自動重連 |
 | 第三方登入未設定／授權失敗 | 未設定時按鈕停用；授權失敗需重新登入或改用帳密 | 核對平台設定、callback 與金鑰；不將金鑰放進前端 |
 | Render 免費服務休眠 | 初次開啟需等待喚醒 | 休眠期間計時器、即時推播與逾時檢查暫停，喚醒後恢復 |
 
 ## 4. 使用者畫面設計 (User Interface Design)
 
-本節為 SRD「使用者介面分析」UI-01～UI-13 的進階設計。
+本節為 SRD「使用者介面分析」UI-01～UI-14 的進階設計。
 
 ### 4.1 視覺設計原則
 
@@ -326,6 +333,7 @@ sequenceDiagram
 | UI-11 | 今日售完 | 後台餐點列「今日售完／恢復供應」按鈕與狀態標籤、套餐「含售完餐點」；顧客菜單品名變灰、價格加刪除線並標示「今日售完」，對話框停用加入 |
 | UI-12 | 取餐時段容量 | 購物車取餐時間選單每個時間後面標示「剩 N 份」；額滿或份數不夠時顯示「08:15→08:30（額滿順延 15 分）」，確認視窗以黃底說明原選時間已滿、改成幾點、多等幾分鐘；打烊前都放不下的時間停用；訂單卡片標示「原選 HH:MM，尖峰順延」；後台設定頁新增份數上限欄位與「今日各時段已訂份數」表 |
 | UI-13 | 櫃檯 POS `/pos` | 深色頂列（時鐘、收銀員、今日現場單、老闆後台、登出），和其他頁面區分；左側分類分頁與大按鈕餐點，預設顯示全部，客製餐點跳出選項；右側「目前這一單」：內用／外帶、數量加減、備註、合計與結帳；結帳視窗：現金數字鍵盤（也可用實體鍵盤）、快速金額與找零，行動支付顯示應付金額並註明是模擬畫面；成功後大字取餐號碼與可列印收據；後台訂單卡以「現場內用／外帶」標籤區分 |
+| UI-14 | 今日帳單 `/bill` | 後台訂單頁與 POS「今日現場單」以新分頁開啟；螢幕上顯示 A4 紙張樣式，上方是「列印」與「回老闆後台」。紙上只用黑色文字與細線：右上角帳單日期、列印時間、營業時間、列印人；左右兩欄為營業額計算與付款方式；下方餐點份數與訂單明細。不計入營業額的訂單以灰字標示「不計」。換頁時重印表頭，頁尾印帳單日期、列印時間與頁數 |
 
 ### 4.4 畫面截圖
 
@@ -428,6 +436,12 @@ sequenceDiagram
 
 <img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-13-pos-receipt.jpg" alt="櫃檯 POS 取餐號碼與收據">
 
+#### UI-14 今日帳單
+
+以簡單版（JSON 檔）在本機拍攝，系統時間設為早上。8 張有效訂單共 $570，等於現金 $340、行動支付 $135、線上 $95 相加；待接單與已取消各 1 單標示「不計」。
+
+<img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-14-daily-bill.jpg" alt="今日帳單：帳單日期、列印時間、營業額、付款方式與訂單明細">
+
 ### 4.5 評價顯示
 
 菜單列顯示平均星等與則數，品項對話框顯示星等分布與文字留言；老闆後台目前只顯示評價統計。
@@ -438,7 +452,7 @@ sequenceDiagram
 
 本節對應 FR-19（業務資料保存）與 FR-20（照片保存）。
 
-現行使用 Neon PostgreSQL，預設獨立 schema breakfast_shop。每次 API 取得交易鎖並讀取快照，save() 標記異動，Storage.save() 以參數化 SQL 儲存異動列；完成後提交，再發送通知。資料庫失敗不降級回 JSON。空資料庫可一次性匯入舊 data.json，轉換 options 為 groups，保留原檔；既有資料不因升級而重設。
+現行使用 Neon PostgreSQL，預設獨立 schema breakfast_shop。每次 API 取得交易鎖並讀取快照，save() 標記異動，Storage.save() 以參數化 SQL 儲存異動列；完成後提交，再發送通知。資料庫失敗不降級回 JSON。架設時選簡單版的情況見 5.3 與設計議題 13。空資料庫可一次性匯入舊 data.json，轉換 options 為 groups，保留原檔；既有資料不因升級而重設。
 
 ### 5.1 資料庫 Schema 與資料實體關係
 
@@ -590,18 +604,20 @@ erDiagram
 breakfast-ordering-system/
 ├── server.js          後端：HTTP 伺服器、API、SSE、OAuth、逾時檢查、資料存取
 ├── config.js          環境變數與安全錯誤訊息
-├── storage.js         pg 連線池、交易、資料對應及照片
-├── database/          schema.sql、check.js、expand-menu.js
-├── test/              隔離資料庫整合測試、池化連線與固定測試時間
+├── storage.js         資料庫版：pg 連線池、交易、資料對應及照片
+├── storage-json.js    簡單版：讀寫 data.json 與 uploads/
+├── database/          schema.sql、setup.js（選擇儲存方式）、check.js、expand-menu.js
+├── test/              資料庫版與簡單版的整合測試、池化連線與固定測試時間
 ├── package.json       Node 版本、依賴及 npm 指令
 ├── render.yaml        雲端部署設定
 ├── .env.example       無真實密鑰的設定範例
-├── data.json          選用舊資料匯入來源；初始化後不作執行儲存
-├── uploads/           舊照片匯入來源；新照片保存資料庫
+├── data.json          簡單版的資料檔；資料庫版只在資料庫是空的時候匯入一次
+├── uploads/           簡單版的照片；資料庫版啟動時匯入
 ├── public/
 │   ├── index.html     顧客點餐頁
 │   ├── boss.html      老闆後台
 │   ├── pos.html       櫃檯 POS（現場點餐收款）
+│   ├── bill.html      今日帳單（列印）
 │   ├── common.js      前端共用：api()、calcChoices()、connectEvents()、toast()、notify()
 │   └── style.css      設計系統與全站樣式
 ├── docs/
@@ -621,7 +637,7 @@ breakfast-ordering-system/
 
 ### 5.3 JSON 結構
 
-以下為程式內的資料物件格式，也是舊版 data.json 的匯入格式（數字為範例）：
+以下為程式內的資料物件格式，也是簡單版 data.json 的內容與舊版的匯入格式（數字為範例）：
 
 ```json
 {
@@ -796,7 +812,7 @@ END $$;
 
 ## 6. 類別圖設計 (Class Diagram)
 
-本系統以 JavaScript 函式與物件實作，除 `HttpError` 外，現行另有 Storage 類別。以下以 stereotype 表示程式模組：`<<HTML+JS>>` 為前端頁面、`<<JavaScript>>` 為共用腳本、`<<NodeModule>>` 為 `server.js` 內的模組（依職責分組的函式）、`<<entity>>` 為業務資料物件，由 Storage 對應至 PostgreSQL。
+本系統以 JavaScript 函式與物件實作，除 `HttpError` 外，現行另有 Storage 與 JsonStorage 類別。以下以 stereotype 表示程式模組：`<<HTML+JS>>` 為前端頁面、`<<JavaScript>>` 為共用腳本、`<<NodeModule>>` 為 `server.js` 內的模組（依職責分組的函式）、`<<entity>>` 為業務資料物件，由 Storage 對應至 PostgreSQL，或由 JsonStorage 存成 JSON 檔。
 
 ```mermaid
 classDiagram
@@ -859,6 +875,13 @@ classDiagram
     +showReceipt(order)
     +newTicket()
     +loadOrders()
+  }
+  class BillPage {
+    <<HTML+JS>>
+    -bill
+    +load()
+    +render()
+    +setPrintedAt()
   }
   class Common {
     <<JavaScript>>
@@ -940,14 +963,31 @@ classDiagram
     +save(client, state, previous)
     +putPhoto(client, name, contentType, data)
     +getPhoto(name)
+    +ping()
+    +close()
+  }
+  class JsonStorage {
+    <<NodeModule>>
+    -file
+    -uploadDir
+    +initialize()
+    +transaction(action)
+    +load()
+    +save(client, state)
+    +write(text)
+    +putPhoto(client, name, contentType, data)
+    +getPhoto(name)
+    +ping()
     +close()
   }
   class Config {
     <<NodeModule>>
+    +storageKind()
     +databaseConfig()
     +databaseError(error)
   }
-  DataStore --> Storage : transaction and persistence
+  DataStore --> Storage : PostgreSQL
+  DataStore --> JsonStorage : JSON file
   Storage ..> Config : configuration
 
   class HttpError {
@@ -1029,6 +1069,7 @@ classDiagram
   IndexPage ..> Common : uses
   BossPage ..> Common : uses
   PosPage ..> Common : uses
+  BillPage ..> Common : uses
   Common ..> Server : HTTP and SSE
   Server --> AuthModule
   Server --> MenuModule
@@ -1063,9 +1104,10 @@ classDiagram
 - **MenuModule**：`readGroups()` 檢查選項群組數量、選擇方式、重複名稱與加價範圍。
 - **AuthModule**：密碼雜湊、Session、登入失敗計數與 OAuth。
 - **EventHub**：維護 SSE 連線，依角色與使用者決定推播對象。
-- **DataStore**：概念性模組，對應 server.js 的 withState()、load()、save()、seed()、nextId()，不是獨立 class；save() 只標記 dirty，實際 SQL 由 Storage 執行。
+- **DataStore**：概念性模組，對應 server.js 的 withState()、load()、save()、seed()、nextId()，不是獨立 class；save() 只標記 dirty，實際寫入由 Storage 或 JsonStorage 執行。
 - **Storage**：實際宣告於 storage.js 的 class，管理 pg Pool、交易、資料載入與差異儲存及照片。
-- **Config**：config.js 的設定與不洩密錯誤訊息函式。
+- **JsonStorage**：storage-json.js 的 class，方法名稱和 Storage 相同，資料存在一個 JSON 檔；server.js 啟動時依設定建立其中一個。
+- **Config**：config.js 的設定、儲存方式判斷與不洩密錯誤訊息函式。
 - **Common.calcChoices()**：前端以和後端相同的規則即時計算含加價金額，最終金額仍以伺服器計算為準。
 
 ---
@@ -1074,7 +1116,7 @@ classDiagram
 
 - 平台：手機與桌面瀏覽器的響應式網站。
 - 前端：保留原生 HTML、CSS、JavaScript、fetch、dialog、EventSource，以及原設計字型與樣式。
-- 後端：Node.js 24 以上，HTTP／crypto 等內建模組搭配 pg 套件。npm ci 安裝，npm start 啟動。
+- 後端：Node.js 24 以上，HTTP／crypto 等內建模組搭配 pg 套件。npm ci 安裝，npm run setup 選擇儲存方式，npm start 啟動。
 - 服務：Render 執行後端與靜態頁面，Neon 提供 PostgreSQL；SSE、Web Notifications／Audio、scrypt 與 OAuth 沿用既有機制。
 - 版本控制：GitHub。功能在分支開發，開 PR 並通過自動測試後合併至 main，Render 部署 main。
 - 環境設定：本機 .env 不提交 GitHub，雲端使用 Render Environment；實際密鑰不得出現在文件、前端或 PR。
@@ -1151,7 +1193,9 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
 | PostgreSQL 整合 | commit 2bd4de9；保留歷史報表、今日售完、再點一次、訂單備註 |
 | 照片保存與正式部署保護 | commit d3401aa |
 | 菜單擴充工具與 OAuth 設定說明 | commit 72f75d9；菜單擴充為 20 道單品、4 個套餐 |
-| 自動化整合測試 | `npm test` 17 項通過（1 個主測試＋16 個子測試），使用隔離的 PostgreSQL 測試 schema |
+| 自動化整合測試 | `npm test` 31 項通過（3 個主測試＋28 個子測試）；資料庫版使用隔離的 PostgreSQL 測試 schema，簡單版使用暫存資料夾 |
+| 儲存方式（Iteration 3） | 簡單版不設定資料庫即可啟動，重啟後帳號、訂單、照片仍在；兩張訂單同時搶最後名額只有一張成功；請求失敗時檔案逐字不變；可開啟最早 JSON 版的資料檔；檔案損壞、正式環境、尚未選擇時停止啟動並說明原因；簡單版的訂單、收款與照片搬進 PostgreSQL 後一致；設定指令保留其他設定，輸入錯誤不更動，不在畫面回印密碼與連線網址 |
+| 今日帳單（Iteration 3） | 未登入 401、顧客 403；只含當天訂單；現金、行動支付、線上相加等於營業額，小計減折抵等於營業額，資料庫版與銷售統計一致；以 Edge 輸出 31 筆訂單的 A4 PDF，共 3 頁，表頭、頁尾日期時間與頁數正確 |
 | 取餐時段容量（Iteration 3） | 設定上限與權限、額滿回 409 並告知最近可取餐時間、順延訂單保留原選時間且重啟後仍在、原選時間不合法回 400、取消釋放名額、兩張訂單同時搶最後 1 份只有一張成功、重啟後設定保留、v3→v4 升級預設不限制 |
 | 櫃檯 POS（Iteration 3） | 顧客帳號 403；收款不足、未選內用外帶、不支援的付款方式 400；伺服器重新計價（送 price:1 仍以菜單價計）；現金單直接已接單並取號、記錄收款；套餐行動支付單；時段份數增加；顧客的我的訂單看不到現場單；走完製作流程不發點數；統計 bySource；重啟後欄位仍在；v1 升級後舊訂單 source 為 online |
 | 畫面檢查（Iteration 3） | 以瀏覽器自動走完顧客下單、老闆接單、額滿順延、POS 現金與行動支付結帳，過程沒有程式錯誤；顧客頁與後台檢查電腦與手機寬度，POS 檢查 1280×800、800×1280、390×844 |
@@ -1287,3 +1331,14 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
   2. 共用 orders 表與製作清單，以 `source` 欄位區分；現場單建立時直接「已接單」並取號。
 - 決策與理由(Decision and Rationale)：採用方案 2。老闆只看一個製作清單，取餐號碼連續不重複；現場單已收款、客人在現場，不需要接單或拒單，也不受時段容量限制，但仍計入份數，讓線上顧客看到的剩餘份數反映廚房真實負擔。現場單沒有會員帳號（user 記為收銀的老闆），所以不扣也不發點數；價格一樣由伺服器依菜單重新計算。
 - 後果(Consequences)：統計與 CSV 需區分來源；行動支付目前只是模擬，未串接金流與發票；目前只有老闆角色能用 POS，若要給店員使用需新增權限較小的角色。
+
+### 議題 13：簡單版與資料庫版如何並存（回應 FR-24）
+
+- 議題內容(Issue)：小店不一定有人會設定資料庫，但公開網站需要資料庫。兩種需求要怎麼同時滿足。
+- 背景(Context)：Iteration 1、2 初期以 JSON 檔保存，任何人裝好 Node.js 就能執行；改用 PostgreSQL 後資料較安全，但架設時一定要先準備資料庫（見議題 3）。
+- 考量方案(Alternatives)：
+  1. 保留舊的 JSON 版程式，和資料庫版分開維護。
+  2. 同一套程式，只把讀寫資料的部分分成 Storage 與 JsonStorage，架設時選擇。
+  3. 沒有設定資料庫時自動改用 JSON 檔。
+- 決策與理由(Decision and Rationale)：採用方案 2。訂單規則、畫面與 API 只有一份，時段容量、POS、帳單等功能兩種版本都有。方案 1 每個新功能都要做兩次；方案 3 在雲端漏設 DATABASE_URL 時會悄悄把訂單存到之後會消失的檔案，所以沒有選擇時停止啟動並提示。
+- 後果(Consequences)：簡單版沒有資料庫的欄位約束，資料正確性由伺服器檢查；每次更新重寫整個檔案，適合單一小店的資料量，只能由一個程式使用。顧客需連店內 Wi-Fi 才能點餐，備份由店家自行複製檔案或列印今日帳單。之後改用資料庫版時沿用既有的匯入流程。
