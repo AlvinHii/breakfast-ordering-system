@@ -7,13 +7,16 @@ if (fs.existsSync(filename)) process.loadEnvFile(filename);
 class SetupError extends Error {}
 // STORAGE 由 npm run setup 寫入；沒有設定但已有 DATABASE_URL 時（例如 Render）沿用 PostgreSQL。
 function storageKind() {
-  const kind = process.env.STORAGE || (process.env.DATABASE_URL ? 'postgres' : '');
-  if (!kind) throw new SetupError('還沒選擇資料要存在哪裡，請先執行 npm run setup');
-  if (!['json', 'postgres'].includes(kind)) throw new SetupError('STORAGE 只能是 json 或 postgres，請重新執行 npm run setup');
+  let kind = process.env.STORAGE || (process.env.DATABASE_URL ? 'postgres' : '');
+  if (kind === 'json') kind = 'sqlite';   // 舊的 JSON 版設定；第一次啟動會把 data.json 搬進 shop.db
+  if (!kind) throw new SetupError('還沒完成設定，請先點兩下「安裝.bat」，或執行 npm run setup');
+  if (!['sqlite', 'postgres'].includes(kind)) throw new SetupError('STORAGE 只能是 sqlite 或 postgres，請重新執行 npm run setup');
   // 雲端主機重新部署時本機檔案會消失，所以正式環境只用資料庫。
-  if (kind === 'json' && process.env.NODE_ENV === 'production') throw new SetupError('正式環境請使用資料庫版（STORAGE=postgres），JSON 檔會在重新部署時消失');
+  if (kind === 'sqlite' && process.env.NODE_ENV === 'production') throw new SetupError('正式環境請使用資料庫版（STORAGE=postgres），本機的資料檔會在重新部署時消失');
   return kind;
 }
+// 簡單版的資料檔
+function shopFile() { return path.resolve(process.env.DATA_FILE || path.join(__dirname, 'shop.db')); }
 function databaseConfig() {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new SetupError('資料庫版需要 DATABASE_URL，請執行 npm run setup 選 2');
@@ -32,7 +35,8 @@ function databaseError(error) {
     ENOSPC: '磁碟空間不足，這次的變更沒有存進去。',
     EPERM: '資料檔被其他程式占用或沒有寫入權限，這次的變更沒有存進去。',
     EBUSY: '資料檔被其他程式占用，這次的變更沒有存進去。',
+    EADDRINUSE: '網站要用的連接埠被其他程式占用了，請先關掉那個程式再啟動。',
   };
   return hints[error.code] || `資料庫操作失敗（${/^[A-Z0-9_]+$/.test(error.code || '') ? error.code : '請檢查連線設定或資料格式'}）。`;
 }
-module.exports = { SetupError, storageKind, databaseConfig, databaseError };
+module.exports = { SetupError, storageKind, shopFile, databaseConfig, databaseError };

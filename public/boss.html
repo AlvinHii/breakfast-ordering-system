@@ -154,7 +154,9 @@ async function init() {
   }
   $('#loginBox').classList.add('hidden');
   $('#nav').classList.remove('hidden');
-  $('#userbox').innerHTML = `<span>${esc(me.name)}</span><a href="/pos" style="color:#fff">櫃檯 POS</a><a href="/" style="color:#fff">顧客頁</a><button id="btnLogout">登出</button>`;
+  const links = ['<a href="/pos" style="color:#fff">櫃檯 POS</a>'];
+  links.push('<a href="/" style="color:#fff">顧客頁</a>');   // data-online-only：簡單版沒有顧客頁，伺服器會拿掉這一行
+  $('#userbox').innerHTML = `<span>${esc(me.name)}</span>${links.join('')}<button id="btnLogout">登出</button>`;
   $('#btnLogout').onclick = async () => { await api('/api/logout', { method: 'POST', body: {} }); location.reload(); };
   askNotifyPermission();
   await Promise.all([loadOrders(), loadMenu(), loadSettings()]);

@@ -1,8 +1,8 @@
 'use strict';
-const { storageKind, databaseConfig, databaseError } = require('../config');
+const { storageKind, shopFile, databaseConfig, databaseError } = require('../config');
 const { Storage } = require('../storage');
 async function main() {
-  if (storageKind() === 'json') return console.log('目前是簡單版（JSON 檔），沒有使用資料庫。');
+  if (storageKind() === 'sqlite') return console.log(`目前是簡單版，資料存在 ${shopFile()}，不需要連線到資料庫。`);
   const storage = new Storage(databaseConfig());
   try {
     await storage.ping();

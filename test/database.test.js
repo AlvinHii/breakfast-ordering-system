@@ -26,7 +26,7 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
   async function start(targetSchema = schema, legacyFile = path.join(scratch, 'absent.json'), overrides = {}) {
     const child = fork(path.join(root, 'server.js'), [], {
       cwd: root,
-      env: { ...process.env, NODE_ENV: 'test', PORT: '0', DB_SCHEMA: targetSchema, BOSS_PASSWORD: 'testboss1234', LEGACY_DATA_FILE: legacyFile, UPLOAD_DIR: path.join(scratch, 'uploads'), ...overrides },
+      env: { ...process.env, NODE_ENV: 'test', PORT: '0', DB_SCHEMA: targetSchema, BOSS_PASSWORD: 'testboss1234', LEGACY_DATA_FILE: legacyFile, DATA_FILE: path.join(scratch, 'absent.db'), UPLOAD_DIR: path.join(scratch, 'uploads'), ...overrides },
       execArgv: ['--require', path.join(__dirname, 'clock.cjs')],
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     });
@@ -376,18 +376,19 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.equal(bill.summary.cash.revenue + bill.summary.mobile.revenue, stats.bySource.pos.revenue);
     assert.equal(bill.items.reduce((sum, item) => sum + item.revenue, 0), bill.summary.subtotal);
   });
-  await t.test('data from the JSON version moves into PostgreSQL with photos and POS orders', async () => {
+  await t.test('data from the simple version moves into PostgreSQL with photos and POS orders', async () => {
     const folder = path.join(scratch, 'simple');
     const uploads = path.join(folder, 'uploads');
-    const file = path.join(folder, 'data.json');
-    fs.mkdirSync(folder);
-    const simple = await start(movedSchema, undefined, { STORAGE: 'json', DATABASE_URL: '', DATA_FILE: file, UPLOAD_DIR: uploads });
+    const file = path.join(folder, 'shop.db');
+    const simple = await start(movedSchema, undefined, { STORAGE: 'sqlite', DATABASE_URL: '', DATA_FILE: file, UPLOAD_DIR: uploads });
     const cookie = (await api('/api/login', { instance: simple, body: { username: 'boss', password: 'testboss1234' } })).cookie;
     const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2uoAAAAASUVORK5CYII=', 'base64');
     const photo = (await api('/api/boss/upload', { instance: simple, cookie, body: { dataUrl: 'data:image/png;base64,' + bytes.toString('base64') } })).value;
     const sold = (await api('/api/pos/orders', { instance: simple, cookie, body: { items: [{ type: 'item', ref: 5, qty: 1, choices: { '冰塊': ['去冰'], '甜度': ['半糖'] } }], dining: '外帶', payMethod: '現金', cashReceived: 50 }, status: 201 })).value;
     await stop(simple);
-    const upgraded = await start(movedSchema, file, { STORAGE: 'postgres', UPLOAD_DIR: uploads });
+    const original = fs.readFileSync(file);
+    const upgraded = await start(movedSchema, undefined, { STORAGE: 'postgres', DATA_FILE: file, UPLOAD_DIR: uploads });
+    assert.ok(original.equals(fs.readFileSync(file)), '原檔保留不變');
     const stored = (await api('/api/boss/orders', { instance: upgraded, cookie })).value;
     assert.deepEqual([stored[0].number, stored[0].total, stored[0].cashReceived], [sold.number, sold.total, 50]);
     const rows = await storage.pool.query(`SELECT data FROM "${movedSchema}".photos WHERE name = $1`, [photo.url.split('/').pop()]);

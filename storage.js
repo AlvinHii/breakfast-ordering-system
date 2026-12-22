@@ -1,7 +1,6 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { Pool } = require('pg');
 const { SetupError } = require('./config');
 
 // SQL 識別字只取自固定定義；使用者輸入一律使用 $1 等參數。
@@ -48,6 +47,7 @@ class Storage {
     if (!['postgres:', 'postgresql:'].includes(url.protocol)) throw new SetupError('DATABASE_URL 必須是 PostgreSQL 網址');
     // 雲端連線維持 TLS 憑證驗證。
     if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(url.hostname)) url.searchParams.set('sslmode', 'verify-full');
+    const { Pool } = require('pg');   // 簡單版用不到，選資料庫版才需要 npm ci 安裝
     this.kind = 'postgres';
     this.label = 'PostgreSQL';
     this.schema = schema;
@@ -140,4 +140,4 @@ class Storage {
     return rows[0] || null;
   }
 }
-module.exports = { Storage };
+module.exports = { Storage, tables, records };
