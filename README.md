@@ -4,6 +4,7 @@
 
 - 公開網站：https://beining-breakfast.onrender.com/ （免費主機閒置會休眠，第一次開啟要等一下）
 - 需求規格：[docs/SRD.md](docs/SRD.md)　設計文件：[docs/SDD.md](docs/SDD.md)　測試文件：[docs/TD.md](docs/TD.md)　報告簡報：[docs/presentation](docs/presentation)
+- 成果影片：[Iteration 1](https://youtu.be/fi60h_EUN3s)、[Iteration 2](https://youtu.be/4qiY5Dn7vMs)、[Iteration 3](https://youtu.be/X7-JgUvkjRE)
 - Iteration 3 新增：取餐時段容量上限與額滿順延、櫃檯 POS、架設時選擇儲存方式、列印今日帳單、GitHub Actions 自動測試後才部署
 
 架設時可以選擇兩種版本：
