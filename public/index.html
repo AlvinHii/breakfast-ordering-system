@@ -110,25 +110,25 @@ function renderUser() {
 }
 
 // ─────────── 菜單 ───────────
-// 一道餐點一行：品名⋯⋯價格，下面是內容說明；有評價才顯示星等，有照片才放小圖
-function menuRow(type, x) {
+// 一道餐點一張卡片：上面是照片，沒有照片就放品名的第一個字；有評價才顯示星等
+function menuCard(type, x) {
   const ref = `${type}:${x.id}`, r = data.ratings[ref];
   const sub = type === 'combo' ? x.contents.map((i) => i.name + (i.qty > 1 ? ` x ${i.qty}` : '')).join('＋') : (x.desc === x.name ? '' : x.desc);
   const tag = x.soldOut ? '<span class="badge badge-sold">今日售完</span>' : data.popular.includes(ref) ? '<span class="badge">本月熱門</span>' : '';
-  return `<button type="button" class="mi${x.soldOut ? ' sold-out' : ''}" onclick="openItem('${type}',${x.id})">
-    ${x.photo ? thumb(x.photo, x.name) : ''}
-    <span class="txt">
-      <span class="top"><span class="name">${esc(x.name)}</span>${tag}<span class="dots"></span><span class="price">${money(x.price)}</span></span>
+  return `<button type="button" class="card${x.soldOut ? ' sold-out' : ''}" onclick="openItem('${type}',${x.id})">
+    ${x.photo ? thumb(x.photo, x.name) : `<span class="ph ph-char" aria-hidden="true">${esc([...x.name][0])}</span>`}${tag}
+    <span class="body">
+      <span class="spread"><span class="name">${esc(x.name)}</span><span class="price">${money(x.price)}</span></span>
       ${sub ? `<span class="muted sub">${esc(sub)}</span>` : ''}
       ${r ? `<span class="muted sub"><span class="stars">★</span> ${r.avg.toFixed(1)}（${r.count} 則）</span>` : ''}
     </span></button>`;
 }
 function renderMenu() {
-  const groups = [...new Set(data.menu.map((m) => m.category))].map((c) => [c, data.menu.filter((m) => m.category === c).map((m) => menuRow('item', m))]);
-  if (data.combos.length) groups.unshift(['套餐', data.combos.map((c) => menuRow('combo', c))]);
+  const groups = [...new Set(data.menu.map((m) => m.category))].map((c) => [c, data.menu.filter((m) => m.category === c).map((m) => menuCard('item', m))]);
+  if (data.combos.length) groups.unshift(['套餐', data.combos.map((c) => menuCard('combo', c))]);
   $('#catnav').innerHTML = groups.length > 1 ? groups.map(([c], i) => `<button type="button" onclick="document.getElementById('cat${i}').scrollIntoView({behavior:'smooth'})">${esc(c)}</button>`).join('') : '';
   $('#menu').innerHTML = groups.length
-    ? `<div class="sheet">${groups.map(([c, rows], i) => `<section id="cat${i}"><h2 class="cat">${esc(c)}</h2><div class="mlist">${rows.join('')}</div></section>`).join('')}</div>`
+    ? groups.map(([c, cards], i) => `<section id="cat${i}"><h2 class="cat">${esc(c)}</h2><div class="grid">${cards.join('')}</div></section>`).join('')
     : '<div class="empty">目前沒有上架的餐點</div>';
 }
 
