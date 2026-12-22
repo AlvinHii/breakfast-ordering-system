@@ -2,6 +2,11 @@
 chcp 65001 >nul
 title 北寧路早餐店系統｜安裝
 cd /d "%~dp0"
+if not exist server.js (
+  echo 請先把壓縮檔解壓縮：在下載的檔案上按右鍵，選「解壓縮全部」，再到解壓縮後的資料夾裡點這個檔案。
+  pause
+  exit /b 1
+)
 
 node -e "process.exit(Number(process.versions.node.split('.')[0]) >= 24 ? 0 : 1)" >nul 2>nul
 if errorlevel 1 (

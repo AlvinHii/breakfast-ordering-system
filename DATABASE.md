@@ -1,6 +1,6 @@
 # PostgreSQL 實作說明
 
-本文件說明資料庫版。架設時也可以選簡單版（JSON 檔），不需要資料庫，差異見 [README.md](README.md)。
+本文件說明資料庫版。架設時也可以選簡單版：資料存在 SQLite 檔 `shop.db`，不用安裝資料庫，只在店內使用，差異見 [README.md](README.md)。
 
 目前資料庫版本為 **v4**，共 9 張資料表。啟動時自動從舊版升級，不重建資料表，也不重設帳號、訂單與點數。部署設定見 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
@@ -17,7 +17,7 @@ v3 起正式環境停用預設 demo 登入（登入畫面也不顯示示範帳�
 
 ## 架構
 
-保留原顧客與老闆前端、API 網址及訂單流程。資料庫版以 PostgreSQL 保存資料；簡單版由 `storage-json.js` 以相同的方法讀寫 `data.json`。`config.js` 讀取專案資料夾 `.env`，`storage.js` 處理 PostgreSQL 連線、交易及資料對應，`database/schema.sql` 定義建表與各版本的升級。
+保留原顧客與老闆前端、API 網址及訂單流程。資料庫版以 PostgreSQL 保存資料；簡單版由 `storage-sqlite.js` 以相同的方法讀寫 `shop.db`，資料表定義在 `database/schema-sqlite.sql`，欄位和 PostgreSQL 版相同。`config.js` 讀取專案資料夾 `.env`，`storage.js` 處理 PostgreSQL 連線、交易及資料對應，`database/schema.sql` 定義建表與各版本的升級。
 
 預設使用獨立的 `breakfast_shop` schema，不會修改 `public` 或其他專案。可透過 `DB_SCHEMA` 指定其他 schema，僅接受小寫英文字母開頭及英數底線，最長 63 字元。
 
@@ -45,20 +45,20 @@ v3 起正式環境停用預設 demo 登入（登入畫面也不顯示示範帳�
 
 每次 API 操作先取得 PostgreSQL 交易層級 advisory lock，再讀取資料快照。原本路由的 `save()` 改成標記變更，在整次操作成功後透過參數化 SQL 更新變動資料列並提交。應用內的工作佇列避免非同步操作交錯，共用的資料庫鎖避免同時折抵相同點數或分配相同取餐序號。
 
-發生錯誤會回滾完整交易與丟棄記憶體變更，HTTP 成功回應及事件通知在提交後發送。斷線時回傳錯誤，不會默默改回 JSON 或示範資料。對外不顯示連線字串及資料庫錯誤 DETAIL。雲端連線使用 TLS 並驗證伺服器憑證。
+發生錯誤會回滾完整交易與丟棄記憶體變更，HTTP 成功回應及事件通知在提交後發送。斷線時回傳錯誤，不會默默改存到本機檔案或示範資料。對外不顯示連線字串及資料庫錯誤 DETAIL。雲端連線使用 TLS 並驗證伺服器憑證。
 
 這是保留既有程式結構的資料庫版本：讀取仍為整體快照，適合目前小型專案；大量資料應改為各 API 的 SQL 分頁及彙總。SSE 訂閱者仍在單一服務記憶體內，部署先使用一個服務實例。
 
 ## 舊資料匯入
 
-1. 停止舊服務，備份 `data.json` 與 `uploads/`。
-2. 將 `data.json` 放在本專案 `server.js` 旁。也可指定 `LEGACY_DATA_FILE`。
+1. 停止舊服務，備份 `shop.db`（簡單版）或 `data.json` 與 `uploads/`（更早的 JSON 版）。
+2. 將檔案放在本專案 `server.js` 旁。也可用 `DATA_FILE` 指定 `shop.db`、用 `LEGACY_DATA_FILE` 指定 `data.json`。兩個都有時使用 `shop.db`。
 3. 執行 `npm run setup` 選 2 並貼上連線網址，再執行 `npm run db:migrate`。
-4. 空資料庫才會讀取舊 JSON；保留帳號 ID、密碼雜湊、訂單、點數、評價及 session。舊 `options` 轉為選項群組，ID 計數器提升到不低於現存最大 ID。
-5. 任一資料違反約束時，整批匯入回滾；修正舊檔後可重試。原 JSON 不修改、不刪除。
+4. 空資料庫才會讀取舊檔；保留帳號 ID、密碼雜湊、訂單、點數、評價及 session。舊 `options` 轉為選項群組，ID 計數器提升到不低於現存最大 ID。
+5. 任一資料違反約束時，整批匯入回滾；修正舊檔後可重試。原檔不修改、不刪除。
 6. 已初始化時忽略舊檔，以資料庫為準。重新部署不會清空資料。
 
-目前目錄若沒有舊資料，會加入原始示範資料；其他資料夾的舊 JSON 不會自動搜尋或上傳。`uploads/` 內的舊照片會在啟動時匯入 `photos` 表，原檔保留。
+目前目錄若沒有舊資料，會加入原始示範資料；其他資料夾的舊檔不會自動搜尋或上傳。`uploads/` 內的舊照片會在啟動時匯入 `photos` 表，原檔保留。
 
 ## 設定及操作
 

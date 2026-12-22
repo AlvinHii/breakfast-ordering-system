@@ -15,7 +15,7 @@
 | 0.2 | Iteration 2 功能與實作說明 | 2026/10/27 |
 | 0.3 | Iteration 2：新增歷史訂單與營收報表（FR-15）、今日售完（FR-16）、再點一次（FR-17）、訂單備註（FR-18）的介面、畫面、資料與類別設計 | 2026/11/15 |
 | 0.4 | 第 1 節更新 Render＋Neon、第 2／3 節補交易與提交後推播、第 5 節實體資料表及照片、第 6 節 Storage 類別、第 7 節部署及第 8 節新設計決策；保留既有介面、截圖與流程；新增項目統一歸入 Iteration 2 | 2026/11/17 |
-| 0.5 | Iteration 3：第 1 節改為 C4 Level 1 系統情境圖與 Level 2 容器圖；新增取餐時段容量上限與額滿自動順延（FR-22）的介面、流程、畫面（UI-12）、資料（schema v4）、類別與設計議題 11；新增櫃檯 POS 點餐（FR-23）的介面、畫面（UI-13）、訂單欄位與設計議題 12、點餐流程圖；新增架設時選擇儲存方式（FR-24）的 JsonStorage 與設計議題 13、列印今日帳單（FR-25）的介面與畫面（UI-14）；菜單改為列表版面並重拍全部截圖；更新測試紀錄、部署設定與 CI/CD | 2026/12/22 |
+| 0.5 | Iteration 3：第 1 節改為 C4 Level 1 系統情境圖與 Level 2 容器圖；新增取餐時段容量上限與額滿自動順延（FR-22）的介面、流程、畫面（UI-12）、資料（schema v4）、類別與設計議題 11；新增櫃檯 POS 點餐（FR-23）的介面、畫面（UI-13）、訂單欄位與設計議題 12、點餐流程圖；新增架設時選擇儲存方式（FR-24）的 SqliteStorage、安裝檔與設計議題 13、列印今日帳單（FR-25）的介面與畫面（UI-14）、使用量限制（NFR-11）與設計議題 14；沒有照片的餐點以品名第一個字代替並重拍全部截圖；更新測試紀錄、部署設定與 CI/CD | 2026/12/22 |
 
 ---
 
@@ -57,7 +57,7 @@
 | 後端 API 與推播服務 | Node.js 24（server.js、storage.js），部署於 Render Free | REST JSON API、角色權限、訂單規則、點數與時段容量檢查、SSE 即時推播、OAuth 授權碼交換 |
 | 雲端資料庫 | Neon PostgreSQL（schema breakfast_shop） | 帳號、登入狀態、菜單、套餐、訂單、評價、營業設定與照片 |
 
-上圖是正式網站的部署方式，今日帳單由老闆後台與櫃檯 POS 開啟，圖上不另外畫出。架設時若選簡單版（FR-24），雲端資料庫改為後端所在電腦上的 `data.json` 與 `uploads/`，其他容器相同。
+上圖是正式網站的部署方式，今日帳單由老闆後台與櫃檯 POS 開啟，圖上不另外畫出。架設時若選簡單版（FR-24），後端在店裡的電腦執行，雲端資料庫改為同一台電腦上的 SQLite 檔 `shop.db`，沒有顧客點餐頁與第三方登入，其他容器相同。
 
 圖檔原始檔為 `docs/diagrams/c4-diagrams.html`，修改後依檔案開頭的指令重新輸出 PNG。
 
@@ -135,12 +135,13 @@
 | 資料庫交易 | Storage.transaction() | withState()、初始化、維護工具 | 非同步函式 | client callback | 提交結果或拋錯 | BEGIN、advisory_xact_lock、transaction-local search_path、COMMIT／ROLLBACK |
 | 讀寫快照 | Storage.load()／save() | withState() | 非同步函式 | client、state、previous | 業務資料 | 查詢資料表，僅更新異動資料列；參數化 SQL |
 | 照片保存與讀取 | Storage.putPhoto()／getPhoto() | 上傳路由／靜態服務 | 非同步函式 | 名稱、格式、Buffer | 圖片資料或 URL | 保留 /uploads/ 網址，資料來自 photos |
-| 儲存方式選擇 | Config.storageKind() | server.js 啟動、check.js | 函式呼叫 | STORAGE、DATABASE_URL、NODE_ENV | `json` 或 `postgres` | 沒有 STORAGE 但有 DATABASE_URL 時為 postgres；都沒有時提示執行設定；正式環境不接受 json |
-| 簡單版存取 | JsonStorage（和 Storage 相同的方法） | withState()、上傳路由、靜態服務 | 非同步函式 | 同 Storage | 同 Storage | transaction() 成功才呼叫 write()：寫入 `data.json.tmp`、fsync 後改名；檔案被短暫占用時重試 |
+| 儲存方式選擇 | Config.storageKind() | server.js 啟動、check.js | 函式呼叫 | STORAGE、DATABASE_URL、NODE_ENV | `sqlite` 或 `postgres` | 沒有 STORAGE 但有 DATABASE_URL 時為 postgres；都沒有時提示先設定；舊設定 json 視為 sqlite；正式環境不接受 sqlite |
+| 簡單版存取 | SqliteStorage（和 Storage 相同的方法） | withState()、上傳路由、靜態服務 | 非同步函式 | 同 Storage | 同 Storage | 使用 Node.js 內建的 `node:sqlite`；BEGIN IMMEDIATE、COMMIT／ROLLBACK，只寫入異動資料列；照片存在同一個檔案 |
+| 來源與次數限制 | network.js：isLocalNetwork()、clientIp()、RateLimiter | 每個請求、註冊、登入鎖定 | 函式呼叫 | 連線位址、標頭 | 是否允許 | 部署在 Render 時由 `CF-Connecting-IP` 取得來源；讀不到時不計次，避免把所有客人當成同一個來源 |
 
 ### 2.7 錯誤回應
 
-所有 API 發生錯誤時回傳 `{ "error": "訊息" }`：400 資料錯誤、401 未登入、403 權限不足、404 找不到、409 帳號重複或取餐時段額滿、413 資料太大（4 MB）、415 非 JSON、429 登入鎖定、500 伺服器錯誤。
+所有 API 發生錯誤時回傳 `{ "error": "訊息" }`：400 資料錯誤、401 未登入、403 權限不足、404 找不到、409 帳號重複或取餐時段額滿、413 資料太大（一般請求 64 KB、照片 4 MB）、415 非 JSON、429 登入鎖定或超過使用量限制、500 伺服器錯誤、503 同時處理中的請求太多。
 
 ### 2.8 健康檢查與設定狀態
 
@@ -286,9 +287,9 @@ sequenceDiagram
 | 待接單逾時 | 顯示已取消並收到狀態更新 | 服務運作時定期檢查；過取餐時間不可再接受 |
 | 老闆取消已取餐訂單 | 顯示已取消 | 退回折抵點數並扣回已發點數，不再列入有效銷售 |
 | 送出後想改餐點 | 目前沒有直接編輯已送訂單功能 | 待接單可取消後重下，其他狀態聯絡店家 |
-| 資料庫寫入失敗 | 回傳失敗，不應收到成功通知 | 交易回滾，不改回 JSON 或假示範資料繼續執行 |
+| 資料庫寫入失敗 | 回傳失敗，不應收到成功通知 | 交易回滾，不改存到本機檔案或假示範資料繼續執行 |
 | 網路中斷、送單結果不明 | 先恢復連線並查「我的訂單」再決定是否重送 | 系統沒有重複送單防護，手動重送可能建立兩筆訂單 |
-| 簡單版資料檔損壞或磁碟已滿 | 無法開啟網站或回傳失敗 | 啟動時停止並提示用備份還原，不覆寫原檔；寫入失敗時保留上一次成功的檔案 |
+| 簡單版資料檔損壞或磁碟已滿 | 無法開啟網站或回傳失敗 | 啟動時停止並提示用備份還原，不覆寫原檔；寫入失敗時取消整筆交易，保留上一次成功的資料 |
 | 瀏覽器未授權通知或限制音效 | 仍可查看頁面內訂單狀態 | 背景通知與音效依瀏覽器設定；SSE 斷線後自動重連 |
 | 第三方登入未設定／授權失敗 | 未設定時按鈕停用；授權失敗需重新登入或改用帳密 | 核對平台設定、callback 與金鑰；不將金鑰放進前端 |
 | Render 免費服務休眠 | 初次開啟需等待喚醒 | 休眠期間計時器、即時推播與逾時檢查暫停，喚醒後恢復 |
@@ -438,7 +439,7 @@ sequenceDiagram
 
 #### UI-14 今日帳單
 
-以簡單版（JSON 檔）在本機拍攝，系統時間設為早上。8 張有效訂單共 $570，等於現金 $340、行動支付 $135、線上 $95 相加；待接單與已取消各 1 單標示「不計」。紙寬 80mm，長度依訂單多寡決定。
+在本機拍攝，系統時間設為早上。8 張有效訂單共 $570，等於現金 $340、行動支付 $135、線上 $95 相加；待接單與已取消各 1 單標示「不計」。紙寬 80mm，長度依訂單多寡決定。
 
 <img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-14-daily-bill.jpg" alt="今日帳單：帳單日期、列印時間、營業額、付款方式與訂單明細">
 
@@ -452,7 +453,7 @@ sequenceDiagram
 
 本節對應 FR-19（業務資料保存）與 FR-20（照片保存）。
 
-現行使用 Neon PostgreSQL，預設獨立 schema breakfast_shop。每次 API 取得交易鎖並讀取快照，save() 標記異動，Storage.save() 以參數化 SQL 儲存異動列；完成後提交，再發送通知。資料庫失敗不降級回 JSON。架設時選簡單版的情況見 5.3 與設計議題 13。空資料庫可一次性匯入舊 data.json，轉換 options 為 groups，保留原檔；既有資料不因升級而重設。
+現行使用 Neon PostgreSQL，預設獨立 schema breakfast_shop。每次 API 取得交易鎖並讀取快照，save() 標記異動，Storage.save() 以參數化 SQL 儲存異動列；完成後提交，再發送通知。資料庫失敗不改存到本機檔案。架設時選簡單版會使用 SQLite，資料表與欄位相同，JSON 欄位存成文字、是非欄位存 0 或 1，見 `database/schema-sqlite.sql` 與設計議題 13。空資料庫可一次性匯入簡單版的 shop.db 或舊的 data.json，轉換 options 為 groups，保留原檔；既有資料不因升級而重設。
 
 ### 5.1 資料庫 Schema 與資料實體關係
 
@@ -605,14 +606,17 @@ breakfast-ordering-system/
 ├── server.js          後端：HTTP 伺服器、API、SSE、OAuth、逾時檢查、資料存取
 ├── config.js          環境變數與安全錯誤訊息
 ├── storage.js         資料庫版：pg 連線池、交易、資料對應及照片
-├── storage-json.js    簡單版：讀寫 data.json 與 uploads/
-├── database/          schema.sql、setup.js（選擇儲存方式）、check.js、expand-menu.js
+├── storage-sqlite.js  簡單版：讀寫 shop.db（SQLite）
+├── network.js         判斷店內網路、取得來源位址、次數限制
+├── 安裝.bat           檢查並安裝 Node.js、執行設定、啟動
+├── 啟動.bat           每天開啟系統並打開瀏覽器
+├── database/          schema.sql、schema-sqlite.sql、setup.js（選擇儲存方式）、check.js、expand-menu.js
 ├── test/              資料庫版與簡單版的整合測試、池化連線與固定測試時間
 ├── package.json       Node 版本、依賴及 npm 指令
 ├── render.yaml        雲端部署設定
 ├── .env.example       無真實密鑰的設定範例
-├── data.json          簡單版的資料檔；資料庫版只在資料庫是空的時候匯入一次
-├── uploads/           簡單版的照片；資料庫版啟動時匯入
+├── shop.db            簡單版的資料檔，含照片；改用資料庫版且資料庫是空的時候匯入一次
+├── data.json、uploads/  舊 JSON 版的資料與照片，還沒有資料時匯入一次
 ├── public/
 │   ├── index.html     顧客點餐頁
 │   ├── boss.html      老闆後台
@@ -637,7 +641,7 @@ breakfast-ordering-system/
 
 ### 5.3 JSON 結構
 
-以下為程式內的資料物件格式，也是簡單版 data.json 的內容與舊版的匯入格式（數字為範例）：
+以下為程式內的資料物件格式，也是舊版 data.json 的匯入格式（數字為範例）：
 
 ```json
 {
@@ -812,7 +816,7 @@ END $$;
 
 ## 6. 類別圖設計 (Class Diagram)
 
-本系統以 JavaScript 函式與物件實作，除 `HttpError` 外，現行另有 Storage 與 JsonStorage 類別。以下以 stereotype 表示程式模組：`<<HTML+JS>>` 為前端頁面、`<<JavaScript>>` 為共用腳本、`<<NodeModule>>` 為 `server.js` 內的模組（依職責分組的函式）、`<<entity>>` 為業務資料物件，由 Storage 對應至 PostgreSQL，或由 JsonStorage 存成 JSON 檔。
+本系統以 JavaScript 函式與物件實作，除 `HttpError` 外，現行另有 Storage、SqliteStorage 與 RateLimiter 類別。以下以 stereotype 表示程式模組：`<<HTML+JS>>` 為前端頁面、`<<JavaScript>>` 為共用腳本、`<<NodeModule>>` 為 `server.js` 內的模組（依職責分組的函式）、`<<entity>>` 為業務資料物件，由 Storage 對應至 PostgreSQL，或由 SqliteStorage 存進 SQLite。
 
 ```mermaid
 classDiagram
@@ -967,28 +971,42 @@ classDiagram
     +ping()
     +close()
   }
-  class JsonStorage {
+  class SqliteStorage {
     <<NodeModule>>
     -file
-    -uploadDir
+    -db
     +initialize()
     +transaction(action)
     +load()
-    +save(client, state)
-    +write(text)
+    +save(client, state, previous)
     +putPhoto(client, name, contentType, data)
     +getPhoto(name)
+    +photos()
     +ping()
     +close()
+  }
+  class Network {
+    <<NodeModule>>
+    +isLocalNetwork(address)
+    +clientIp(req, behindProxy)
+  }
+  class RateLimiter {
+    -limit
+    -windowMs
+    -seen
+    +hit(key)
   }
   class Config {
     <<NodeModule>>
     +storageKind()
+    +shopFile()
     +databaseConfig()
     +databaseError(error)
   }
   DataStore --> Storage : PostgreSQL
-  DataStore --> JsonStorage : JSON file
+  DataStore --> SqliteStorage : SQLite
+  AuthModule --> Network : client address
+  AuthModule --> RateLimiter : registrations
   Storage ..> Config : configuration
 
   class HttpError {
@@ -1105,9 +1123,10 @@ classDiagram
 - **MenuModule**：`readGroups()` 檢查選項群組數量、選擇方式、重複名稱與加價範圍。
 - **AuthModule**：密碼雜湊、Session、登入失敗計數與 OAuth。
 - **EventHub**：維護 SSE 連線，依角色與使用者決定推播對象。
-- **DataStore**：概念性模組，對應 server.js 的 withState()、load()、save()、seed()、nextId()，不是獨立 class；save() 只標記 dirty，實際寫入由 Storage 或 JsonStorage 執行。
+- **DataStore**：概念性模組，對應 server.js 的 withState()、load()、save()、seed()、nextId()，不是獨立 class；save() 只標記 dirty，實際寫入由 Storage 或 SqliteStorage 執行。
 - **Storage**：實際宣告於 storage.js 的 class，管理 pg Pool、交易、資料載入與差異儲存及照片。
-- **JsonStorage**：storage-json.js 的 class，方法名稱和 Storage 相同，資料存在一個 JSON 檔；server.js 啟動時依設定建立其中一個。
+- **SqliteStorage**：storage-sqlite.js 的 class，方法名稱和 Storage 相同，資料與照片存在一個 SQLite 檔；server.js 啟動時依設定建立其中一個。
+- **Network、RateLimiter**：network.js，判斷來源是否在店內網路，並限制每個來源的次數；每個 API 請求進入路由前先檢查。
 - **Config**：config.js 的設定、儲存方式判斷與不洩密錯誤訊息函式。
 - **Common.calcChoices()**：前端以和後端相同的規則即時計算含加價金額，最終金額仍以伺服器計算為準。
 
@@ -1117,7 +1136,7 @@ classDiagram
 
 - 平台：手機與桌面瀏覽器的響應式網站。
 - 前端：保留原生 HTML、CSS、JavaScript、fetch、dialog、EventSource，以及原設計字型與樣式。
-- 後端：Node.js 24 以上，HTTP／crypto 等內建模組搭配 pg 套件。npm ci 安裝，npm run setup 選擇儲存方式，npm start 啟動。
+- 後端：Node.js 24 以上，HTTP／crypto 等內建模組。資料庫版搭配 pg 套件，以 npm ci 安裝；簡單版使用內建的 node:sqlite，不需要安裝套件。店家點「安裝.bat」與「啟動.bat」，開發時用 npm run setup 與 npm start。
 - 服務：Render 執行後端與靜態頁面，Neon 提供 PostgreSQL；SSE、Web Notifications／Audio、scrypt 與 OAuth 沿用既有機制。
 - 版本控制：GitHub。功能在分支開發，開 PR 並通過自動測試後合併至 main，Render 部署 main。
 - 環境設定：本機 .env 不提交 GitHub，雲端使用 Render Environment；實際密鑰不得出現在文件、前端或 PR。
@@ -1194,14 +1213,16 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
 | PostgreSQL 整合 | commit 2bd4de9；保留歷史報表、今日售完、再點一次、訂單備註 |
 | 照片保存與正式部署保護 | commit d3401aa |
 | 菜單擴充工具與 OAuth 設定說明 | commit 72f75d9；菜單擴充為 20 道單品、4 個套餐 |
-| 自動化整合測試 | `npm test` 32 項通過（3 個主測試＋29 個子測試）；資料庫版使用隔離的 PostgreSQL 測試 schema，簡單版使用暫存資料夾 |
-| 儲存方式（Iteration 3） | 簡單版不設定資料庫即可啟動，重啟後帳號、訂單、照片仍在；兩張訂單同時搶最後名額只有一張成功；請求失敗時檔案逐字不變；可開啟最早 JSON 版的資料檔；檔案損壞、正式環境、尚未選擇時停止啟動並說明原因；簡單版的訂單、收款與照片搬進 PostgreSQL 後一致；設定指令保留其他設定，輸入錯誤不更動，不在畫面回印密碼與連線網址 |
+| 自動化整合測試 | `npm test` 41 項通過（4 個主測試＋37 個子測試）；資料庫版使用隔離的 PostgreSQL 測試 schema，簡單版使用暫存資料夾 |
+| 儲存方式（Iteration 3） | 簡單版不設定資料庫即可啟動，重啟後訂單、照片仍在；同時送出的現場單號碼不重複；請求失敗時檔案逐字不變；檔案損壞、正式環境、尚未選擇時停止啟動並說明原因；JSON 版搬進簡單版、簡單版搬進 PostgreSQL 後資料一致且原檔不變；設定指令保留其他設定，輸入錯誤不更動，不在畫面回印密碼與連線網址 |
+| 店內使用與安裝檔（Iteration 3） | 簡單版首頁轉到 POS，註冊、線上下單、第三方登入回 403；預設從區域網路位址連不到，開放平板後才連得到，沒有老闆密碼時拒絕開放；安裝檔在沒有套件的乾淨資料夾檢查：已有 Node.js、沒有 Node.js、安裝失敗、重複啟動。「沒有 Node.js」以替身程式模擬，尚未在全新的 Windows 電腦與實體平板上測試 |
+| 使用量限制（Iteration 3） | 同一來源 1 分鐘內第 601 次起回 429，畫面仍可開啟；過大的請求被拒絕；格式錯誤的網址回 400，網站繼續運作；代理伺服器後方以標頭分辨來源，店內不採用標頭 |
 | 今日帳單（Iteration 3） | 未登入 401、顧客 403；只含當天訂單；現金、行動支付、線上相加等於營業額，小計減折抵等於營業額，資料庫版與銷售統計一致；以 Edge 輸出 PDF，10 筆訂單為 80×374mm、31 筆為 80×816mm，都是完整一張；POS 收據為 80×123mm。尚未以實體出單機列印 |
 | 取餐時段容量（Iteration 3） | 設定上限與權限、額滿回 409 並告知最近可取餐時間、順延訂單保留原選時間且重啟後仍在、原選時間不合法回 400、取消釋放名額、兩張訂單同時搶最後 1 份只有一張成功、重啟後設定保留、v3→v4 升級預設不限制 |
 | 櫃檯 POS（Iteration 3） | 顧客帳號 403；收款不足、未選內用外帶、不支援的付款方式 400；伺服器重新計價（送 price:1 仍以菜單價計）；現金單直接已接單並取號、記錄收款；套餐行動支付單；時段份數增加；顧客的我的訂單看不到現場單；走完製作流程不發點數；統計 bySource；重啟後欄位仍在；v1 升級後舊訂單 source 為 online |
 | 畫面檢查（Iteration 3） | 以瀏覽器自動走完顧客下單、老闆接單、額滿順延、POS 現金與行動支付結帳，過程沒有程式錯誤；顧客頁與後台檢查電腦與手機寬度，POS 檢查 1280×800、800×1280、390×844 |
 | CI/CD（Iteration 3） | GitHub Actions 每次 PR 與 main 更新時以臨時 PostgreSQL 18 執行語法檢查與 `npm test`；main 通過後 Render 才自動部署 |
-| 測試內容 | 帳密與角色、菜單套餐設定、照片重啟保存、今日售完、提交後 SSE、訂單點數評價、同時折抵與退款、交易回滾、服務重啟、JSON 匯入、資料庫版本升級、正式環境登入保護 |
+| 測試內容 | 帳密與角色、菜單套餐設定、照片重啟保存、今日售完、提交後 SSE、訂單點數評價、同時折抵與退款、交易回滾、服務重啟、舊檔匯入、資料庫版本升級、正式環境登入保護 |
 
 ---
 
@@ -1288,7 +1309,7 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
   1. 以 cookie 識別裝置。
   2. 以連線來源 IP 加帳號識別。
 - 決策與理由(Decision and Rationale)：採用方案 2。攻擊者可以清除 cookie 繞過方案 1；以 IP 加帳號計數不需額外儲存，計數保存在記憶體中。
-- 後果(Consequences)：同一網路（同一個對外 IP）的多台裝置會共用計數；伺服器重啟後計數歸零。若部署於反向代理之後，需改用代理提供的真實來源 IP。
+- 後果(Consequences)：同一網路（同一個對外 IP）的多台裝置會共用計數；伺服器重啟後計數歸零。部署在 Render 時，連線都來自它的代理伺服器，因此改用 Cloudflare 提供的 `CF-Connecting-IP`；在店內直接連線時不採用這個標頭，避免有人冒充其他來源。
 
 ### 議題 9：免費部署主機與照片保存
 
@@ -1336,10 +1357,21 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
 ### 議題 13：簡單版與資料庫版如何並存（回應 FR-24）
 
 - 議題內容(Issue)：小店不一定有人會設定資料庫，但公開網站需要資料庫。兩種需求要怎麼同時滿足。
-- 背景(Context)：Iteration 1、2 初期以 JSON 檔保存，任何人裝好 Node.js 就能執行；改用 PostgreSQL 後資料較安全，但架設時一定要先準備資料庫（見議題 3）。
+- 背景(Context)：Iteration 1、2 初期以 JSON 檔保存，任何人裝好 Node.js 就能執行；改用 PostgreSQL 後資料較安全，但架設時一定要先準備資料庫（見議題 3）。店裡的電腦若開放客人連線，有人惡意大量連線就可能讓點餐系統停擺。
 - 考量方案(Alternatives)：
-  1. 保留舊的 JSON 版程式，和資料庫版分開維護。
-  2. 同一套程式，只把讀寫資料的部分分成 Storage 與 JsonStorage，架設時選擇。
-  3. 沒有設定資料庫時自動改用 JSON 檔。
-- 決策與理由(Decision and Rationale)：採用方案 2。訂單規則、畫面與 API 只有一份，時段容量、POS、帳單等功能兩種版本都有。方案 1 每個新功能都要做兩次；方案 3 在雲端漏設 DATABASE_URL 時會悄悄把訂單存到之後會消失的檔案，所以沒有選擇時停止啟動並提示。
-- 後果(Consequences)：簡單版沒有資料庫的欄位約束，資料正確性由伺服器檢查；每次更新重寫整個檔案，適合單一小店的資料量，只能由一個程式使用。顧客需連店內 Wi-Fi 才能點餐，備份由店家自行複製檔案或列印今日帳單。之後改用資料庫版時沿用既有的匯入流程。
+  1. 簡單版沿用 JSON 檔，客人連店內 Wi-Fi 點餐。
+  2. 簡單版改用 Node.js 內建的 SQLite，只給店員在店內使用；客人自己點餐一律走雲端的資料庫版。
+  3. 安裝檔順便安裝 PostgreSQL 或 SQL Server Express。
+- 決策與理由(Decision and Rationale)：採用方案 2。SQLite 不用另外安裝或設定，有交易與欄位約束，資料和照片都在一個檔案裡，備份只要複製一個檔。訂單規則、畫面與 API 只有一份，只把讀寫資料的部分分成 Storage 與 SqliteStorage。客人不能連到店裡的電腦，外人的大量連線就影響不到店裡點餐。方案 1 每次更新都要重寫整個檔案，也沒有欄位約束；方案 3 需要系統管理員權限、背景服務與帳號設定，不適合不熟電腦的店家。
+- 後果(Consequences)：簡單版沒有顧客頁、會員點數與評價。資料檔只給一台電腦使用，備份由店家自行複製。平板以未加密的 HTTP 連線，員工用的 Wi-Fi 不能和客人共用。簡單版與雲端版的訂單不會自動同步，要換版本時搬移一次。
+
+### 議題 14：避免大量請求影響其他人（回應 NFR-11）
+
+- 議題內容(Issue)：公開網站任何人都能連線，要怎麼避免單一使用者占用全部資源。
+- 背景(Context)：後端是單一 Node.js 程序，請求依序處理。檢查程式時也發現，格式錯誤的網址會讓整個程式停止。
+- 考量方案(Alternatives)：
+  1. 完全依賴 Render 前方的 Cloudflare。
+  2. 在程式內限制每個來源、每個帳號的使用量。
+  3. 加入驗證碼服務。
+- 決策與理由(Decision and Rationale)：採用方案 2，並保留方案 1 原有的防護。註冊、待接單訂單與即時通知連線的數量只有程式自己知道，外層擋不到。方案 3 需要外部服務，也讓點餐多一個步驟。上限設得比正常使用高很多，同一個 Wi-Fi 的多位客人不會互相影響。
+- 後果(Consequences)：次數記在記憶體，重新啟動就歸零。這些限制可以擋下單一來源，擋不住很多台電腦同時發動的攻擊。
