@@ -64,8 +64,9 @@ function notify(title, body, type = 'ok') {
   }
 }
 
-const STATUS_CLASS = { 待接單: 'st-pending', 已接單: 'st-accepted', 製作完成: 'st-ready', 已取餐: 'st-done', 已拒絕: 'st-bad', 已取消: 'st-bad' };
-const statusTag = (s) => `<span class="status ${STATUS_CLASS[s] || ''}">${esc(s === '已接單' ? '已接單・製作中' : s)}</span>`;
+const STATUS_CLASS = { 待接單: 'st-pending', 已接單: 'st-accepted', 製作完成: 'st-ready', 已取餐: 'st-done', 已拒絕: 'st-bad', 已取消: 'st-bad', 未取餐: 'st-bad' };
+const statusText = (o) => (o.noShowAt ? '未取餐' : o.status);   // 未取餐是已取消的一種，另外記了時間
+const statusTag = (o) => { const s = statusText(o); return `<span class="status ${STATUS_CLASS[s] || ''}">${esc(s === '已接單' ? '已接單・製作中' : s)}</span>`; };
 const starText = (avg) => { const n = Math.round(avg); return '★'.repeat(n) + '☆'.repeat(5 - n); };
 const timeOf = (iso) => new Date(iso).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Taipei' });
 const lineText = (l) => `${esc(l.name)}${l.note ? `（${esc(l.note)}）` : ''} x&nbsp;${l.qty}`;

@@ -12,6 +12,7 @@ const net = require('node:net');
 const { Storage } = require('../storage');
 const { localDatabase } = require('./local-database');
 const { openPage } = require('./page');
+const { downgrade } = require('./old-file');
 const root = path.join(__dirname, '..');
 
 test('PostgreSQL migration, order lifecycle, atomicity and restart persistence', { timeout: 240000 }, async t => {
@@ -53,6 +54,18 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     const changed = once(instance.child, 'message');
     instance.child.send({ clock: time });
     await changed;
+  }
+  // 開啟即時通知；回傳的函式會讀到指定內容出現為止
+  async function listen(instance, cookie) {
+    const controller = new AbortController();
+    const events = (await fetch(instance.url + '/api/events', { headers: { Cookie: cookie }, signal: controller.signal })).body.getReader();
+    return async expected => {
+      let message = '';
+      const deadline = setTimeout(() => controller.abort(), 5000);
+      while (!expected.test(message)) message += new TextDecoder().decode((await events.read()).value);
+      clearTimeout(deadline);
+      controller.abort();
+    };
   }
   async function api(route, { cookie, body, method = body === undefined ? 'GET' : 'POST', status = 200, instance = app } = {}) {
     const response = await fetch(instance.url + route, {
@@ -223,7 +236,8 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     await imported.pool.query(`ALTER TABLE "${importedSchema}".orders DROP COLUMN remark`);
     await imported.pool.query(`ALTER TABLE "${importedSchema}".settings DROP COLUMN slot_capacity`);
     await imported.pool.query(`ALTER TABLE "${importedSchema}".orders DROP COLUMN requested_time`);
-    await imported.pool.query(`ALTER TABLE "${importedSchema}".orders DROP COLUMN source, DROP COLUMN dining, DROP COLUMN pay_method, DROP COLUMN cash_received`);
+    await imported.pool.query(`ALTER TABLE "${importedSchema}".orders DROP COLUMN source, DROP COLUMN dining, DROP COLUMN pay_method, DROP COLUMN cash_received, DROP COLUMN no_show_at`);
+    await imported.pool.query(`ALTER TABLE "${importedSchema}".users DROP COLUMN no_show_cleared_at`);
     await imported.pool.query(`UPDATE "${importedSchema}".system_state SET value='1'::jsonb WHERE key='schema_version'`);
     const upgraded = await start(importedSchema);
     assert.equal((await api('/api/me', { instance: upgraded, cookie: customer })).value.points, 2);
@@ -232,7 +246,7 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.equal(orders[0].remark, '');
     assert.ok(orders.every(order => order.source === 'online'));
     const version = await imported.pool.query(`SELECT value FROM "${importedSchema}".system_state WHERE key='schema_version'`);
-    assert.equal(version.rows[0].value, 5);
+    assert.equal(version.rows[0].value, 6);
     assert.equal((await imported.pool.query(`SELECT slot_capacity FROM "${importedSchema}".settings`)).rows[0].slot_capacity, 0);
     await stop(upgraded);
   });
@@ -298,8 +312,7 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     const points = async () => (await api('/api/me', { instance: site, cookie: late })).value.points;
     assert.equal(await points(), 0);
     await setClock('2030-01-01T00:20:00.000Z', site);
-    const controller = new AbortController();
-    const events = (await fetch(site.url + '/api/events', { headers: { Cookie: late }, signal: controller.signal })).body.getReader();
+    const received = await listen(site, late);
     const answer = await api(`/api/boss/orders/${order.id}/accept`, { instance: site, cookie: manager, body: {}, status: 400 });
     assert.match(answer.value.error, /取餐時間已經過了，系統已自動取消/);
     // 直接查資料庫：不等每 30 秒一次的排程，回應時就已經取消並退回點數
@@ -309,12 +322,143 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.equal(saved.number, null);
     assert.equal(await points(), 10);
     // 顧客的頁面也會收到通知
-    let message = '';
-    const deadline = setTimeout(() => controller.abort(), 5000);
-    while (!message.includes('event: order')) message += new TextDecoder().decode((await events.read()).value);
-    clearTimeout(deadline);
-    controller.abort();
-    assert.match(message, /已取消/);
+    await received(/event: order\ndata: .*已取消/);
+    await stop(site);
+  });
+  await t.test('an order nobody picked up leaves the revenue but keeps its slot, and can still be settled that day', async () => {
+    const site = await start(importedSchema);
+    const manager = (await api('/api/login', { instance: site, body: { username: 'boss', password: 'ProductionTestPassword1234' } })).cookie;
+    const absent = (await api('/api/register', { instance: site, body: { username: 'absent', password: 'absent1234', name: '沒來同學' } })).cookie;
+    await storage.pool.query(`UPDATE "${importedSchema}".users SET points = 20 WHERE username = 'absent'`);
+    await api('/api/boss/settings', { instance: site, cookie: manager, method: 'PUT', body: { open: '00:00', close: '23:59', accepting: true, pointRate: 30, slotCapacity: 50 } });
+    const points = async () => (await api('/api/me', { instance: site, cookie: absent })).value.points;
+    const order = async (qty, usePoints = 0) => (await api('/api/orders', { instance: site, cookie: absent, body: { ...orderBody, pickupTime: '08:15', usePoints, items: [{ ...orderBody.items[0], qty }] }, status: 201 })).value;
+    const act = (o, action, body = {}, status = 200) => api(`/api/boss/orders/${o.id}/${action}`, { instance: site, cookie: manager, body, status });
+    // 統計、歷史報表與今日帳單的數字要一致
+    const report = async () => {
+      const get = async route => (await api(route, { instance: site, cookie: manager })).value;
+      const stats = await get('/api/boss/stats?range=today'), history = (await get('/api/boss/history?from=2030-01-01&to=2030-01-01')).summary, bill = (await get('/api/boss/daily-bill')).summary;
+      const same = values => { assert.equal(new Set(values).size, 1, JSON.stringify(values)); return values[0]; };
+      const count = status => same([stats, history].map(s => s.statusCounts[status] || 0));
+      return { revenue: same([stats.revenue, history.revenue, bill.revenue]), missed: same([count('未取餐'), bill.noShow]), cancelled: same([count('已取消'), bill.cancelled]), portions: (await get('/api/menu')).shop.slotLoad['08:15'] };
+    };
+
+    const [missed, spent, cooking, waiting] = [await order(3, 10), await order(2, 10), await order(1), await order(1)];
+    for (const o of [missed, spent, cooking]) await act(o, 'accept');
+    await act(missed, 'status', { status: '製作完成' });
+    const counter = (await api('/api/pos/orders', { instance: site, cookie: manager, body: { items: orderBody.items, dining: '外帶', payMethod: '行動支付' }, status: 201 })).value;
+    const accepted = await report();
+    // 取餐時間過 30 分鐘以後才能標記，而且只限店家接了、還沒付款的線上訂單
+    assert.match((await act(missed, 'no-show', {}, 400)).value.error, /30 分鐘/);
+    await setClock('2030-01-01T00:44:00.000Z', site);
+    await act(missed, 'no-show', {}, 400);
+    await setClock('2030-01-01T00:45:00.000Z', site);
+    assert.match((await act(waiting, 'no-show', {}, 400)).value.error, /待接單/);
+    assert.match((await act(counter, 'no-show', {}, 400)).value.error, /現場單/);
+    await api(`/api/boss/orders/${missed.id}/no-show`, { instance: site, cookie: absent, body: {}, status: 403 });
+    assert.deepEqual(await report(), accepted);
+
+    // 從後台按「未取餐」：不算營業額、退回點數；餐點已經做了，時段份數不釋出
+    const now = '2030-01-01T00:45:00.000Z';
+    const early = await openPage('/boss', { url: site.url, cookie: manager, now: '2030-01-01T00:44:00.000Z' });
+    assert.doesNotMatch(early.html('#lReady') + early.html('#lMaking'), /未取餐/, '還沒到時間不顯示按鈕');
+    const page = await openPage('/boss', { url: site.url, cookie: manager, now });
+    for (const [place, o] of [['#lReady', missed], ['#lMaking', cooking]]) assert.ok(page.html(place).includes(`noShow(${o.id})`), place);
+    assert.ok(!page.html('#lMaking').includes(`noShow(${counter.id})`), '現場單已經付款，沒有這個按鈕');
+    await page.run(`noShow(${missed.id})`);
+    assert.match(page.messages.join(), /未取餐/);
+    const saved = async o => (await storage.pool.query(`SELECT status, no_show_at, cancel_reason, points_earned FROM "${importedSchema}".orders WHERE id = $1`, [o.id])).rows[0];
+    assert.deepEqual(await saved(missed), { status: '已取消', no_show_at: new Date(now), cancel_reason: '過了取餐時間沒有來取餐', points_earned: 0 });
+    assert.deepEqual(await report(), { ...accepted, revenue: accepted.revenue - 65, missed: accepted.missed + 1 });
+    assert.equal(await points(), 10);
+
+    // 各畫面都顯示未取餐，不會和一般取消混在一起
+    await page.run("show('history')");
+    await page.run(`hist.orders = hist.orders.filter(o => o.id === ${missed.id}); renderHistory()`);
+    const mine = await openPage('/', { url: site.url, cookie: absent }), paper = await openPage('/bill', { url: site.url, cookie: manager });
+    for (const [name, html] of [['後台', page.html('#lDone')], ['歷史報表', page.html('#history')], ['CSV', await page.run('historyCsv()')], ['我的訂單', mine.html('#orders')], ['帳單', paper.html('#bill')]]) assert.match(html, /未取餐/, name);
+    assert.match(mine.html('#orders'), /沒有來取餐，使用的點數已退回/);
+    assert.match(paper.html('#bill'), /不計入營業額：[^。]*未取餐 1 單/);
+
+    // 當天晚到：補收款後恢復成已取餐，退回的點數再扣一次
+    await act(missed, 'status', { status: '已取餐' }, 400);
+    assert.match(page.html('#lDone'), new RegExp(`pickUp\\(${missed.id}\\)`));
+    await page.run(`pickUp(${missed.id})`);
+    await page.run("pay('現金')");
+    assert.deepEqual(await saved(missed), { status: '已取餐', no_show_at: null, cancel_reason: null, points_earned: 2 });
+    assert.deepEqual(await report(), accepted);
+    assert.equal(await points(), 2);
+    // 退回的點數已經用掉，或隔天才來，就請顧客重新點餐
+    await act(spent, 'no-show');
+    assert.equal(await points(), 12);
+    await api('/api/orders', { instance: site, cookie: absent, body: { ...orderBody, pickupTime: '09:15', usePoints: 12 }, status: 201 });
+    assert.match((await act(spent, 'status', { status: '已取餐', payMethod: '現金' }, 400)).value.error, /點數已經用掉.*POS/);
+    await act(cooking, 'no-show');
+    await setClock('2030-01-02T00:00:00.000Z', site);
+    assert.match((await act(cooking, 'status', { status: '已取餐', payMethod: '現金' }, 400)).value.error, /當天.*POS/);
+    assert.equal((await saved(cooking)).status, '已取消');
+    await stop(site);
+  });
+  await t.test('three missed pickups within 30 days pause online ordering until one expires or the boss lifts it', async () => {
+    const site = await start(importedSchema);
+    const now = '2030-01-01T00:45:00.000Z';
+    const manager = (await api('/api/login', { instance: site, body: { username: 'boss', password: 'ProductionTestPassword1234' } })).cookie;
+    const regular = (await api('/api/register', { instance: site, body: { username: 'regular', password: 'regular1234', name: '常忘記同學' } })).cookie;
+    const send = async (pickupTime, status = 201, extra = {}) => (await api('/api/orders', { instance: site, cookie: regular, body: { ...orderBody, pickupTime, ...extra }, status })).value;
+    const act = (o, action, body = {}) => api(`/api/boss/orders/${o.id}/${action}`, { instance: site, cookie: manager, body });
+    const blocked = async () => (await api('/api/me', { instance: site, cookie: regular })).value.blocked;
+    const list = async () => (await api('/api/boss/blocked', { instance: site, cookie: manager })).value;
+    const requestKey = 'ef'.repeat(16);
+    const missed = [await send('08:15', 201, { requestKey }), await send('08:15'), await send('08:15')];
+    for (const o of missed) await act(o, 'accept');
+    await setClock(now, site);
+    await act(missed[0], 'no-show');
+    await act(missed[1], 'no-show');
+    assert.equal(await blocked(), '');
+    const next = await send('09:15');   // 兩次以內照常點餐
+    await act(next, 'accept');
+    assert.deepEqual(await list(), []);
+
+    // 第三次：開著的頁面馬上收到通知，之後不能再下單；已經成立的訂單不受影響
+    const received = await listen(site, regular);
+    await act(missed[2], 'no-show');
+    await received(/event: me\ndata: .*暫停到/);
+    const reason = /30 天有 3 次沒有來取餐，線上點餐暫停到 01\/31 08:45/;
+    assert.match(await blocked(), reason);
+    assert.match((await send('09:30', 403)).error, reason);
+    assert.equal((await send('09:30', 200, { requestKey })).id, missed[0].id, '重送以前的訂單仍回傳原本那張');
+    const cart = await openPage('/', { url: site.url, cookie: regular });
+    await cart.run("cart.push({ type: 'item', ref: 5, qty: 1, key: 'tea', choices: { '冰塊': ['少冰'], '甜度': ['無糖'] } }); renderCart()");
+    assert.match(cart.html('#cart'), reason);
+    assert.equal(cart.find('#btnSubmit').disabled, true);
+
+    // 其中一次滿 30 天就自動恢復
+    const shift = days => storage.pool.query(`UPDATE "${importedSchema}".orders SET no_show_at = no_show_at + make_interval(days => $1) WHERE id = $2`, [days, missed[0].id]);
+    await shift(-30);
+    assert.equal(await blocked(), '');
+    assert.deepEqual(await list(), []);
+    await shift(30);
+    assert.match(await blocked(), reason);
+
+    // 老闆可以提早恢復，之前的次數不再計算
+    await api('/api/boss/blocked', { instance: site, cookie: regular, status: 403 });
+    const [customer] = await list();
+    assert.deepEqual([customer.name, customer.orders.map(o => o.number).length], ['常忘記同學', 3]);
+    await api(`/api/boss/users/${customer.id}/unblock`, { instance: site, cookie: regular, body: {}, status: 403 });
+    const office = await openPage('/boss', { url: site.url, cookie: manager, now });
+    await office.run("show('settings')");
+    assert.match(office.html('#blockPanel'), /常忘記同學[\s\S]*01\/31 08:45/);
+    await office.run(`unblock(${customer.id})`);
+    assert.doesNotMatch(office.html('#blockPanel'), /常忘記同學/);
+    assert.equal(await blocked(), '');
+    await send('09:30');
+    await setClock('2030-01-01T01:45:00.000Z', site);
+    await act(next, 'no-show');
+    assert.equal(await blocked(), '');
+    // 購物車送出前先說明規則
+    const reminder = await openPage('/', { url: site.url, cookie: regular });
+    await reminder.run("cart.push({ type: 'item', ref: 5, qty: 1, key: 'tea', choices: { '冰塊': ['少冰'], '甜度': ['無糖'] } }); renderCart(); review()");
+    assert.match(reminder.html('#confirmBody'), /30 天內 3 次沒有來取餐，會暫停線上點餐/);
     await stop(site);
   });
   await t.test('a slow login service never blocks other requests, and failed logins create no account', async () => {
@@ -622,6 +766,7 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     const photo = (await api('/api/boss/upload', { instance: simple, cookie, body: { dataUrl: 'data:image/png;base64,' + bytes.toString('base64') } })).value;
     const sold = (await api('/api/pos/orders', { instance: simple, cookie, body: { items: [{ type: 'item', ref: 5, qty: 1, choices: { '冰塊': ['去冰'], '甜度': ['半糖'] } }], dining: '外帶', payMethod: '現金', cashReceived: 50 }, status: 201 })).value;
     await stop(simple);
+    downgrade(file);   // 店家可能還沒開過新版，就直接改用資料庫版
     const original = fs.readFileSync(file);
     const upgraded = await start(movedSchema, undefined, { STORAGE: 'postgres', DATA_FILE: file, UPLOAD_DIR: uploads });
     assert.ok(original.equals(fs.readFileSync(file)), '原檔保留不變');

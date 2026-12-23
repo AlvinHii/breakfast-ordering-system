@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS photos (
 -- 額滿時段的訂單順延取餐時，requested_time 記錄顧客原本選的時間。
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS requested_time TEXT CHECK (requested_time IS NULL OR requested_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$');
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS slot_capacity INTEGER NOT NULL DEFAULT 0;
--- 櫃檯 POS 點餐：source 區分線上與現場；現場單記錄內用外帶、付款方式與現金收款金額。
+-- 櫃檯 POS 點餐：source 區分線上與現場；內用外帶與付款方式兩種訂單共用，現金收款金額只有現場單有。
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'online' CHECK (source IN ('online','pos'));
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS dining TEXT CHECK (dining IS NULL OR dining IN ('內用','外帶'));
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS pay_method TEXT CHECK (pay_method IS NULL OR pay_method IN ('現金','行動支付'));
@@ -79,3 +79,7 @@ END $$;
 -- v5：重複送單防護。request_key 是前端為每張訂單產生的編號，同一人用同一個編號再送時不會建立第二張。
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS request_key TEXT CHECK (request_key IS NULL OR request_key ~ '^[a-f0-9]{32}$');
 CREATE UNIQUE INDEX IF NOT EXISTS orders_request_key ON orders(user_id, request_key);
+
+-- v6：未取餐。狀態仍是已取消，no_show_at 是老闆標記的時間；no_show_cleared_at 是老闆提早恢復線上點餐的時間，在那之前的次數不再計算。
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS no_show_at TIMESTAMPTZ CHECK (no_show_at IS NULL OR status = '已取消');
+ALTER TABLE users ADD COLUMN IF NOT EXISTS no_show_cleared_at TIMESTAMPTZ;

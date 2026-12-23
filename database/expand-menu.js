@@ -12,7 +12,7 @@ const additions = [
 async function main() {
   const storage = storageKind() === 'sqlite' ? new SqliteStorage({ file: shopFile() }) : new Storage(databaseConfig());
   try {
-    if (storage.kind === 'sqlite') await storage.initialize();
+    if (storage.kind === 'sqlite') await storage.initialize({ upgrade: process.argv.includes('--apply') });
     await storage.transaction(async client => {
       const previous = await storage.load(client);
       if (!previous) throw new SetupError('還沒有菜單資料，請先執行一次 npm start，再補示範菜單。');

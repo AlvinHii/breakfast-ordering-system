@@ -440,7 +440,7 @@ function renderToday() {
   const sum = list.filter((o) => o.status !== '已取消').reduce((s, o) => s + o.total, 0);
   $('#todayList').innerHTML = list.length
     ? `<p class="muted">共 ${list.length} 單，收款 ${money(sum)}（不含已取消）</p><table><tr><th>號碼</th><th>時間</th><th>內容</th><th>金額</th><th>狀態</th></tr>
-      ${list.map((o) => `<tr><td><b>${esc(o.number)}</b></td><td>${esc(o.pickupTime)}</td><td>${esc(o.dining || '')}・${o.items.reduce((s, l) => s + l.qty, 0)} 份</td><td>${money(o.total)}<div class="muted">${esc(o.payMethod || '')}</div></td><td>${statusTag(o.status)}</td></tr>`).join('')}</table>`
+      ${list.map((o) => `<tr><td><b>${esc(o.number)}</b></td><td>${esc(o.pickupTime)}</td><td>${esc(o.dining || '')}・${o.items.reduce((s, l) => s + l.qty, 0)} 份</td><td>${money(o.total)}<div class="muted">${esc(o.payMethod || '')}</div></td><td>${statusTag(o)}</td></tr>`).join('')}</table>`
     : '<p class="muted">今天還沒有現場單</p>';
 }
 $('#btnToday').onclick = () => { renderToday(); $('#dlgToday').showModal(); };

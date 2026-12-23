@@ -256,6 +256,7 @@ function renderCart() {
   const typingRemark = ae && ae.id === 'remarkIn' ? [ae.selectionStart, ae.selectionEnd] : null;
   $('#cart').innerHTML = `
     <h2 style="font-size:1.05rem;margin-bottom:6px">我的訂單</h2>
+    ${me?.blocked ? `<div class="err" style="margin:0 0 8px">${esc(me.blocked)}</div>` : ''}
     ${cart.length ? cart.map((c, i) => { const x = lineCalc(c); return `
       <div class="line"><div>${esc(x.name)}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}<div class="muted">${money(x.unit)}</div></div>
       <div class="qty"><button class="ghost" onclick="chg(${i},-1)">−</button>${c.qty}<button class="ghost" onclick="chg(${i},1)">＋</button></div></div>`; }).join('')
@@ -271,7 +272,7 @@ function renderCart() {
     <input id="remarkIn" maxlength="${REMARK_MAX}" placeholder="例如：不要切、袋子分開裝" value="${esc(remark)}" oninput="remark = this.value; $('#remarkCount').textContent = this.value.length" aria-describedby="remarkHelp">
     <div class="muted remark-help" id="remarkHelp"><span>店家接單時會看到</span><span><span id="remarkCount">${remark.length}</span>/${REMARK_MAX}</span></div>` : ''}
     <div id="totals"></div>
-    <button style="width:100%" id="btnSubmit" ${cart.length && open.length ? '' : 'disabled'}>${me ? '送出訂單' : '登入後送出訂單'}</button>
+    <button style="width:100%" id="btnSubmit" ${cart.length && open.length && !me?.blocked ? '' : 'disabled'}>${me ? '送出訂單' : '登入後送出訂單'}</button>
     <div class="err hidden" id="cartErr"></div>`;
   $('#btnSubmit').onclick = review;
   // 購物車每分鐘會重畫一次；顧客正在打備註時，把游標放回原位
@@ -307,7 +308,7 @@ function review() {
       : `<p>預定取餐時間：<b>${esc($('#pickSel').value)}</b></p>`)
     + `<p>付款方式：<b>${payNote(sub - used)}</b></p>`
     + (remark.trim() ? `<p>訂單備註：${esc(remark.trim())}</p>` : '')
-    + `<p class="muted">送出後需等待店家接單，接單後會產生取餐號碼並通知你。</p>`;
+    + `<p class="muted">送出後需等待店家接單，接單後會產生取餐號碼並通知你。請記得來取餐，${data.shop.noShow.days} 天內 ${data.shop.noShow.max} 次沒有來取餐，會暫停線上點餐。</p>`;
   $('#dlgConfirm').showModal();
 }
 $('#cBack').onclick = () => $('#dlgConfirm').close();
@@ -346,7 +347,7 @@ function renderOrders() {
     <div class="order" id="o${o.id}">
       <div class="spread">
         <div>${o.number ? `<div class="muted">取餐號碼</div><div class="num">${esc(o.number)}</div>` : `<div class="muted">訂單 #${o.id}</div>`}</div>
-        <div style="text-align:right">${statusTag(o.status)}<div class="muted">${o.date === data.shop.date ? '今天' : esc(o.date.slice(5).replace('-', '/'))} ${esc(o.pickupTime)} 取餐${o.dining ? `・${esc(o.dining)}` : ''}</div>${o.requestedTime ? `<div class="muted">原選 ${esc(o.requestedTime)}，尖峰順延</div>` : ''}</div>
+        <div style="text-align:right">${statusTag(o)}<div class="muted">${o.date === data.shop.date ? '今天' : esc(o.date.slice(5).replace('-', '/'))} ${esc(o.pickupTime)} 取餐${o.dining ? `・${esc(o.dining)}` : ''}</div>${o.requestedTime ? `<div class="muted">原選 ${esc(o.requestedTime)}，尖峰順延</div>` : ''}</div>
       </div>
       ${progress(o.status)}
       <div style="margin-top:8px">${o.items.map(lineText).join('<br>')}</div>
@@ -479,6 +480,7 @@ function afterLogin(fresh) {
         if (o.status === '已接單') notify('店家已接單', `取餐號碼 ${o.number}，預計 ${o.pickupTime} 取餐`);
         else if (o.status === '製作完成') notify('餐點完成，請取餐', `取餐號碼 ${o.number}`);
         else if (o.status === '已拒絕') notify('訂單被拒絕', o.rejectReason, 'bad');
+        else if (o.noShowAt) notify('訂單標記為未取餐', `取餐號碼 ${o.number}，${o.cancelReason}`, 'bad');
         else if (o.status === '已取消' && o.cancelReason) notify('訂單已自動取消', o.cancelReason, 'bad');
         else if (o.status === '已取消' && old.status !== '待接單') notify('店家已取消訂單', `訂單 #${o.id}`, 'bad');
       }

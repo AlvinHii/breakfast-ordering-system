@@ -50,7 +50,7 @@ const paid = (label, s) => row(label, `${s.orders} 單　${money(s.revenue)}`);
 
 function render() {
   const s = bill.summary;
-  const left = [s.pending && `待接單 ${s.pending} 單`, s.cancelled && `已取消 ${s.cancelled} 單`, s.rejected && `已拒絕 ${s.rejected} 單`].filter(Boolean);
+  const left = [s.pending && `待接單 ${s.pending} 單`, s.cancelled && `已取消 ${s.cancelled} 單`, s.noShow && `未取餐 ${s.noShow} 單`, s.rejected && `已拒絕 ${s.rejected} 單`].filter(Boolean);
   $('#bill').innerHTML = `
     <div class="shop">北寧路早餐店</div><h1>今日帳單</h1><hr>
     ${row('帳單日期', `${bill.date}（${weekday(bill.date + 'T12:00:00+08:00')}）`)}
@@ -72,7 +72,7 @@ function render() {
       const counted = ['已接單', '製作完成', '已取餐'].includes(o.status);
       const how = `${o.source === 'pos' ? '現場' : '線上'}${esc(o.dining)}${o.payMethod ? `，${esc(o.payMethod)}` : o.total && ['已接單', '製作完成'].includes(o.status) ? '，未付款' : ''}`;
       return `<div class="entry">${row(`<b>${clock(o.createdAt)}　${esc(o.number || '')}</b>　#${o.id}`, `<b>${counted ? money(o.total) : '不計'}</b>`)}
-        <div>${how}，${esc(o.pickupTime)} 取餐，${esc(o.status)}</div>
+        <div>${how}，${esc(o.pickupTime)} 取餐，${esc(statusText(o))}</div>
         <div>${o.items.map(lineText).join('<br>')}</div>
         ${o.remark ? `<div>備註：${esc(o.remark)}</div>` : ''}${o.pointsUsed ? `<div>點數折抵 ${money(o.pointsUsed)}</div>` : ''}</div>`;
     }).join('') : '<p>今天還沒有訂單。</p>'}

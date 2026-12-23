@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { SqliteStorage } = require('../storage-sqlite');
 const { openPage } = require('./page');
+const { downgrade } = require('./old-file');
 const root = path.join(__dirname, '..');
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2uoAAAAASUVORK5CYII=', 'base64');
 
@@ -197,6 +198,36 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     assert.equal(kept.users[1].points, 8, '會員的 7 點保留，取餐再得 1 點，之後可以搬到資料庫版');
   });
 
+  await t.test('adds the new columns to a file from the previous version and keeps everything in it', async () => {
+    const file = path.join(scratch, 'previous.db');
+    fs.copyFileSync(path.join(scratch, 'moved', 'shop.db'), file);
+    const before = await saved(file);
+    downgrade(file);
+    app = await start({ DATA_FILE: file });
+    await stop(app);
+    assert.deepEqual(await saved(file), before);
+    // 升級後可以把以前的線上訂單標記為未取餐
+    const order = before.orders.find(o => o.source === 'online' && o.status === '已取餐');
+    const storage = new SqliteStorage({ file });
+    await storage.initialize();
+    await storage.transaction(async () => { const state = await storage.load(), next = structuredClone(state); Object.assign(next.orders.find(o => o.id === order.id), { status: '已接單', payMethod: undefined }); await storage.save(null, next, state); });
+    await storage.close();
+    app = await start({ DATA_FILE: file });
+    boss = await login();
+    const changed = once(app.child, 'message');
+    app.child.send({ clock: '2030-01-01T01:30:00.000Z' });   // 09:30，取餐時間 09:00
+    await changed;
+    await api(`/api/boss/orders/${order.id}/no-show`, { cookie: boss, body: {} });
+    assert.equal((await api('/api/boss/daily-bill', { cookie: boss })).value.summary.noShow, 1);
+    const markup = await (await fetch(app.url + '/boss')).text();
+    assert.ok(!/id="blockPanel"|=== 'settings'\) loadBlocked/.test(markup), '簡單版沒有線上點餐，不顯示暫停名單');
+    const { html } = await openPage('/boss', { url: app.url, cookie: boss, now: '2030-01-01T01:30:00.000Z' });
+    assert.match(html('#lDone'), /未取餐/);
+    await stop(app);
+    const missed = (await saved(file)).orders.find(o => o.id === order.id);
+    assert.deepEqual([missed.status, missed.noShowAt], ['已取消', '2030-01-01T01:30:00.000Z']);
+  });
+
   await t.test('bill page is served and linked from the boss page and the POS', async () => {
     app = await start();
     const page = async route => { const response = await fetch(app.url + route); assert.equal(response.status, 200, route); return response.text(); };
@@ -214,6 +245,7 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
       return JSON.parse(run.stdout);
     };
     await stop(await start({ DATA_FILE: file }));
+    downgrade(file);
     const before = fs.readFileSync(file);
     assert.equal(expand().menuCount, 20);
     assert.ok(before.equals(fs.readFileSync(file)), '預覽時不可寫入');

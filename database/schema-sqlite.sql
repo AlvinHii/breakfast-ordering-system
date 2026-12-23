@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY CHECK (id > 0), username TEXT NOT NULL COLLATE NOCASE UNIQUE, name TEXT NOT NULL,
   role TEXT NOT NULL CHECK (role IN ('boss', 'customer')), points INTEGER NOT NULL DEFAULT 0 CHECK (points >= 0),
-  provider TEXT NOT NULL, provider_id TEXT, salt TEXT, password_hash TEXT, created_at TEXT NOT NULL,
+  provider TEXT NOT NULL, provider_id TEXT, salt TEXT, password_hash TEXT, created_at TEXT NOT NULL, no_show_cleared_at TEXT,
   CHECK (provider <> 'local' OR (salt IS NOT NULL AND password_hash IS NOT NULL)), UNIQUE (provider, provider_id)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS menu (
@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS orders (
   requested_time TEXT, source TEXT NOT NULL DEFAULT 'online' CHECK (source IN ('online', 'pos')),
   dining TEXT CHECK (dining IN ('內用', '外帶')), pay_method TEXT CHECK (pay_method IN ('現金', '行動支付')),
   cash_received INTEGER CHECK (cash_received >= 0), request_key TEXT,
+  no_show_at TEXT CHECK (no_show_at IS NULL OR status = '已取消'),
   CHECK (total = subtotal - points_used), UNIQUE (order_date, number)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS orders_request_key ON orders(user_id, request_key);
@@ -47,4 +48,3 @@ CREATE TABLE IF NOT EXISTS photos (
   name TEXT PRIMARY KEY, content_type TEXT NOT NULL CHECK (content_type IN ('image/png', 'image/jpeg', 'image/webp', 'image/gif')),
   data BLOB NOT NULL CHECK (length(data) BETWEEN 1 AND 2097152)
 ) STRICT;
-PRAGMA user_version = 1;

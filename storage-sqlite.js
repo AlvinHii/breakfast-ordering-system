@@ -6,7 +6,9 @@ const path = require('node:path');
 const { SetupError } = require('./config');
 const { tables, records } = require('./storage');
 
-const VERSION = 1;
+const VERSION = 2;
+// 從第 1 版開始，每一版升到下一版要改的欄位；新檔案直接用 schema-sqlite.sql 建立
+const UPGRADES = ["ALTER TABLE orders ADD COLUMN no_show_at TEXT CHECK (no_show_at IS NULL OR status = '已取消'); ALTER TABLE users ADD COLUMN no_show_cleared_at TEXT;"];
 const BOOLEAN = new Set(['available', 'rated']);
 const DEFAULTS = { remark: '', rejectReason: '', rated: false, photo: '', desc: '', comment: '', source: 'online' };   // 舊資料可能沒有的欄位
 const toColumn = (row, key, type) => {
@@ -21,7 +23,8 @@ class SqliteStorage {
     this.label = `簡單版，資料存在 ${path.basename(file)}`;
     this.file = file;
   }
-  async initialize() {
+  // upgrade: false 用在只讀出內容、不更動舊檔的時候
+  async initialize({ upgrade = true } = {}) {
     const { DatabaseSync } = require('node:sqlite');
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     try {
@@ -30,7 +33,8 @@ class SqliteStorage {
       const version = this.db.prepare('PRAGMA user_version').get().user_version;
       if (version > VERSION) throw new SetupError(`資料檔 ${path.basename(this.file)} 是較新版本的系統建立的，請更新程式後再啟動。`);
       this.db.exec('PRAGMA synchronous = FULL');
-      if (version < VERSION) this.db.exec(`BEGIN IMMEDIATE;\n${fs.readFileSync(path.join(__dirname, 'database', 'schema-sqlite.sql'), 'utf8')}\nCOMMIT;`);
+      const changes = version ? UPGRADES.slice(version - 1).join('\n') : fs.readFileSync(path.join(__dirname, 'database', 'schema-sqlite.sql'), 'utf8');
+      if (version < VERSION && (upgrade || !version)) this.db.exec(`BEGIN IMMEDIATE;\n${changes}\nPRAGMA user_version = ${VERSION};\nCOMMIT;`);
     } catch (error) {
       if (this.db?.isOpen) this.db.close();
       // 11：內容損壞，26：不是 SQLite 檔
@@ -58,7 +62,7 @@ class SqliteStorage {
     for (const [table, fields] of Object.entries(tables)) {
       const list = this.db.prepare(`SELECT * FROM ${table} ORDER BY id`).all().map(row => Object.fromEntries(fields.flatMap(([column, key, type]) => {
         const value = row[column];
-        if (type === 'optional' && value === null) return [];
+        if (type === 'optional' && (value ?? null) === null) return [];   // 還沒升級的舊檔沒有新欄位
         return [[key, type === 'json' ? JSON.parse(value) : BOOLEAN.has(key) ? Boolean(value) : value]];
       })));
       state[table] = table === 'sessions' ? Object.fromEntries(list.map(({ id, ...value }) => [id, value])) : list;
