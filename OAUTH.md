@@ -25,6 +25,8 @@
 
 重新部署後，`/api/auth/providers` 對應提供者的 enabled 應為 true。再於網站實際授權、返回、重新整理、登出與再次登入確認同一會員資料。enabled 只代表已填金鑰，不能代替完整登入測試。
 
+登入時最多等 Google／GitHub 10 秒，等待期間不影響其他人點餐。出現「沒有回應」或「沒有提供帳號資料」時稍後再試，也可以改用帳號密碼登入。
+
 ## 擴充示範菜單
 
 `node database/expand-menu.js` 預覽新增項目；`node database/expand-menu.js --apply` 寫入目前 DATABASE_URL 對應資料庫。保留既有同名餐點，重複執行不重複新增。此操作只新增菜單與套餐，不更動帳號或訂單，不會在每次網站啟動自動執行。
