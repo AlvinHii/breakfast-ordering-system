@@ -82,8 +82,10 @@ npm start
 | 故事 US-22　取餐時段容量上限（Iteration 3） | 老闆設定每 15 分鐘最多幾份（0 = 不限制）；顧客選取餐時間時看得到各時段剩餘份數，額滿時自動順延到最近有名額的時間（確認視窗告知、同意才送出，訂單保留原選時間）；伺服器下單時在交易鎖內再檢查，同時下單也不會超賣；拒絕、取消會釋放名額 | 後台 → 設定、購物車 |
 | 故事 US-23　櫃檯 POS 點餐（Iteration 3） | 沒有實體 POS 機，用網頁模擬平板收銀：大按鈕點餐、客製選項、內用／外帶、現金數字鍵盤自動找零或行動支付（模擬），收款後直接進製作清單並取號、顯示可列印收據；現場單算進時段份數與統計（另列線上／現場），不發點數 | /pos |
 | 故事 US-24　選擇儲存方式（Iteration 3） | 「安裝.bat」或 `npm run setup` 選簡單版（SQLite，只在店內使用）或資料庫版（PostgreSQL）；訂單規則與畫面共用一套程式 | 架設時 |
-| 故事 US-25　列印今日帳單（Iteration 3） | 用出單機的 80mm 熱感紙列印：帳單日期、列印時間（到秒）、營業額、現金／行動支付／線上金額、餐點份數與每筆訂單；長度依內容決定 | 後台 → 訂單、POS → 今日現場單、/bill |
+| 故事 US-25　列印今日帳單（Iteration 3） | 用出單機的 80mm 熱感紙列印：帳單日期、列印時間（到秒）、營業額、櫃檯與線上各付款方式的金額、餐點份數與每筆訂單；長度依內容決定 | 後台 → 訂單、POS → 今日現場單、/bill |
 | 故事 US-26　重複送單防護（Iteration 3） | 送出時斷線可以直接再按一次，只會有一張訂單，點數與份數也只算一次；櫃檯 POS 相同 | 顧客頁 → 送出訂單、POS → 確認收款 |
+| 故事 US-27　線上點餐選內用或外帶 | 購物車可選外帶或內用，確認視窗、我的訂單、老闆訂單卡與今日帳單都會顯示 | 購物車 |
+| 故事 US-28　線上訂單的付款紀錄 | 線上訂單取餐時選現金或行動支付（模擬）；今日帳單分出線上現金、行動支付、未付款，並列出現金合計和收銀機核對 | 後台 → 訂單、/bill |
 | 進階 5　第三方登入 | GitHub、Google OAuth 2.0（需要設定，見下方） | 登入對話框 |
 | 故事：會員點數（陳科宇） | 每 30 元 1 點（後台可改），取餐後入帳。點數可折抵，1 點 = 1 元。取消訂單會退回用掉的點數，並扣回這筆訂單得到的點數 | 購物車、我的訂單 |
 
@@ -161,7 +163,7 @@ node server.js
 
 | 措施 | 做法 | 成效 |
 |---|---|---|
-| 自動測試 | GitHub Actions 在每個 PR 和 main 更新時，用臨時 PostgreSQL 18 執行 `npm run check` 與 `npm test` | 51 項測試全部通過；網頁裡的程式寫錯也會被擋下 |
+| 自動測試 | GitHub Actions 在每個 PR 和 main 更新時，用臨時 PostgreSQL 18 執行 `npm run check` 與 `npm test` | 53 項測試全部通過；網頁裡的程式寫錯也會被擋下 |
 | 測試通過才部署 | Render 設定為 main 的檢查通過後才部署 | 測試失敗的版本不會上線 |
 | 分支與 PR | 功能在分支開發，經 PR 合併到 main | 每次改動都有紀錄，可以還原 |
 | 提交訊息 | 以 `feat`、`fix`、`docs`、`ci` 開頭，後面寫做了什麼 | 2026/12/14 之後的提交都遵守 |
@@ -218,6 +220,8 @@ node server.js
 - 第三方登入等對方回應時，不再卡住其他人點餐；對方沒有回應，10 秒後提示稍後再試。
 - 取餐時間過了才按接單時，立即取消並退回點數，不用等下一次檢查。
 - 測試只准連本機資料庫；移除 10/27 的舊版壓縮檔。
+- 線上點餐可選內用或外帶。
+- 線上訂單取餐時記錄現金或行動支付，今日帳單的現金合計可以和收銀機核對。
 
 ## API
 
@@ -230,19 +234,19 @@ node server.js
 | GET | /healthz | — | 服務健康檢查 |
 | GET | /api/menu | — | 菜單、套餐、營業狀態（含今日各時段已訂份數）、評分摘要、本月熱門 |
 | GET | /api/ratings/:ref | — | 某餐點的評論（ref 例如 `item:4`） |
-| POST | /api/orders | 顧客 | 下單 `{items:[{type:'item',ref,qty,choices:{冰塊:['少冰']}} 或 {type:'combo',ref,qty,parts:[{...},{...}]}], pickupTime, usePoints, remark, requestedTime, requestKey}`；`requestedTime` 只在額滿順延時附上。時段額滿回 409。`requestKey`（選填）是送單編號，同一張再送回 200 與原訂單 |
+| POST | /api/orders | 顧客 | 下單 `{items:[{type:'item',ref,qty,choices:{冰塊:['少冰']}} 或 {type:'combo',ref,qty,parts:[{...},{...}]}], dining:'內用'\|'外帶', pickupTime, usePoints, remark, requestedTime, requestKey}`；`requestedTime` 只在額滿順延時附上。時段額滿回 409。`requestKey`（選填）是送單編號，同一張再送回 200 與原訂單 |
 | GET | /api/my/orders | 顧客 | 我的訂單 |
 | POST | /api/orders/:id/cancel | 顧客 | 取消（限待接單） |
 | POST | /api/orders/:id/rate | 顧客 | 評價 `{ratings:[{ref,stars,comment}]}` |
 | GET | /api/events | 登入者 | 即時推播（SSE） |
 | GET | /api/boss/orders | 老闆 | 今日與未結束訂單 |
-| POST | /api/boss/orders/:id/accept, /reject, /status, /cancel | 老闆 | 接單、拒絕、製作完成或已取餐、取消 |
+| POST | /api/boss/orders/:id/accept, /reject, /status, /cancel | 老闆 | 接單、拒絕、製作完成或已取餐、取消；線上訂單改為已取餐時附 `payMethod:'現金'\|'行動支付'`（合計 0 元不用） |
 | GET/POST/PUT/DELETE | /api/boss/menu, /api/boss/combos | 老闆 | 餐點與套餐管理 |
 | POST | /api/boss/upload | 老闆 | 上傳照片 |
 | GET/PUT | /api/boss/settings | 老闆 | 營業時間、接單開關、點數門檻、時段容量上限（slotCapacity） |
 | GET | /api/boss/stats?range=today\|month\|all | 老闆 | 銷售統計 |
 | GET | /api/boss/history?from=YYYY-MM-DD&to=YYYY-MM-DD | 老闆 | 歷史訂單與營收報表（區間最多 366 天，明細最多 500 筆） |
-| GET | /api/boss/daily-bill | 老闆 | 今日帳單（當日摘要、餐點份數、訂單明細、讀取時間） |
+| GET | /api/boss/daily-bill | 老闆 | 今日帳單（當日摘要與各付款方式金額、餐點份數、訂單明細、讀取時間） |
 | POST | /api/boss/menu/:id/soldout | 老闆 | 標記或取消今日售完 `{soldOut: true/false}` |
 | POST | /api/pos/orders | 老闆 | 櫃檯現場點餐 `{items, remark, dining:'內用'\|'外帶', payMethod:'現金'\|'行動支付', cashReceived, requestKey}`，直接已接單並取號 |
 
