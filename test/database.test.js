@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { fork } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -24,11 +25,11 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
   const imported = new Storage({ ...config, schema: importedSchema });
   const processes = new Set();
   let app;
-  async function start(targetSchema = schema, legacyFile = path.join(scratch, 'absent.json'), overrides = {}) {
+  async function start(targetSchema = schema, legacyFile = path.join(scratch, 'absent.json'), overrides = {}, execArgv = []) {
     const child = fork(path.join(root, 'server.js'), [], {
       cwd: root,
       env: { ...process.env, NODE_ENV: 'test', PORT: '0', DB_SCHEMA: targetSchema, BOSS_PASSWORD: 'testboss1234', LEGACY_DATA_FILE: legacyFile, DATA_FILE: path.join(scratch, 'absent.db'), UPLOAD_DIR: path.join(scratch, 'uploads'), ...overrides },
-      execArgv: ['--require', path.join(__dirname, 'clock.cjs')],
+      execArgv: ['--require', path.join(__dirname, 'clock.cjs'), ...execArgv],
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     });
     processes.add(child);
@@ -282,6 +283,70 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
       assert.match(html, /name="password"[\s\S]*<\/form>[\s\S]*<\/html>/, `${route} 仍要有完整的登入表單`);
     }
     await stop(production);
+  });
+  await t.test('a slow login service never blocks other requests, and failed logins create no account', async () => {
+    // 假的 GitHub：每個請求要等測試放行才回應，用來模擬對方很慢。
+    const held = [];
+    let hold = true, profile = { id: 42, login: 'octocat', name: '第三方同學' }, profileStatus = 200;
+    const service = http.createServer((req, res) => {
+      const answer = () => {
+        const token = req.url.includes('access_token');
+        res.writeHead(token ? 200 : profileStatus, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(token ? { access_token: 'fake' } : profile));
+      };
+      if (hold) held.push(answer); else answer();
+    });
+    await new Promise(resolve => service.listen(0, '127.0.0.1', resolve));
+    const site = await start(importedSchema, undefined, {
+      GITHUB_CLIENT_ID: 'test', GITHUB_CLIENT_SECRET: 'test', FAKE_LOGIN_SERVICE: `http://127.0.0.1:${service.address().port}`,
+    }, ['--require', path.join(__dirname, 'login-service.cjs')]);
+    const login = () => fetch(`${site.url}/auth/github/callback?code=c&state=s`, { headers: { Cookie: 'oauth_state=s' }, redirect: 'manual' });
+    const members = async () => (await storage.pool.query(`SELECT username, provider_id FROM "${importedSchema}".users WHERE provider = 'github' ORDER BY id`)).rows;
+    const until = async ready => { while (!ready()) await new Promise(resolve => setTimeout(resolve, 5)); };
+    try {
+      // 登入卡在等待對方時，菜單、登入等其他功能照常回應
+      const waiting = login();
+      waiting.catch(() => {});   // 前面的檢查失敗時，錯誤訊息才不會被這個請求蓋掉
+      await until(() => held.length === 1);
+      const others = await Promise.all(['/api/menu', '/api/me', '/api/auth/providers'].map(route => fetch(site.url + route, { signal: AbortSignal.timeout(900) })));
+      assert.deepEqual(others.map(r => r.status), [200, 200, 200]);
+      assert.deepEqual(await members(), []);
+      hold = false;
+      held.splice(0).forEach(answer => answer());
+      const done = await waiting;
+      assert.deepEqual([done.status, done.headers.get('location')], [302, '/']);
+      const cookie = done.headers.get('set-cookie').split(';')[0];
+      assert.equal((await api('/api/me', { instance: site, cookie })).value.name, '第三方同學');
+      assert.equal((await login()).status, 302);
+      assert.deepEqual(await members(), [{ username: 'github_42', provider_id: '42' }], '再次登入是同一個帳號');
+
+      // 對方一直沒有回應：到時間就放棄；同時等待的登入太多時，後面的請稍後再試
+      hold = true;
+      const many = await Promise.all(Array.from({ length: 25 }, login));
+      assert.deepEqual([...new Set(many.map(r => r.status))].sort(), [503, 504]);
+      assert.equal(many.filter(r => r.status === 504).length, 20);
+      assert.match(await many.find(r => r.status === 504).text(), /GitHub 沒有回應/);
+      hold = false;
+      assert.equal((await login()).status, 302, '等待的名額要釋放');
+
+      // 沒拿到使用者編號就不能登入，否則大家會共用同一個帳號
+      profileStatus = 401;
+      profile = { message: 'Bad credentials' };
+      const failed = await login();
+      assert.equal(failed.status, 502);
+      assert.equal(failed.headers.get('set-cookie'), null);
+      profileStatus = 200;
+      assert.equal((await login()).status, 502);
+      service.closeAllConnections();
+      await new Promise(resolve => service.close(resolve));
+      assert.equal((await login()).status, 502, '連不上對方');
+      assert.equal((await fetch(`${site.url}/auth/github/callback?code=c&state=other`, { headers: { Cookie: 'oauth_state=s' } })).status, 400);
+      assert.equal((await members()).length, 1);
+    } finally {
+      service.closeAllConnections();
+      service.close();
+      await stop(site);
+    }
   });
   await t.test('the cart and the confirmation tell customers when to pay', async () => {
     const payer = (await api('/api/register', { body: { username: 'payer', password: 'payer1234', name: '付款同學' } })).cookie;

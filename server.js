@@ -30,6 +30,8 @@ const SLOT_CAP_MAX = 200;                  // 每個時段最多可設定的份�
 const MAX_PENDING = 5;                     // 每位顧客最多同時有幾張待接單的訂單
 const MAX_STREAMS = 20;                    // 每個帳號最多同時開幾個即時通知連線
 const MAX_QUEUE = 200;                     // 排隊處理的請求上限，超過先請對方稍後再試
+const LOGIN_WAIT = 10 * 1000;              // 第三方登入最多等對方 10 秒
+const MAX_LOGINS = 20;                     // 同時在等第三方回應的登入數上限
 const requests = new RateLimiter(600, 60 * 1000);             // 每個來源每分鐘 600 次
 const registrations = new RateLimiter(30, 10 * 60 * 1000);    // 每個來源 10 分鐘內註冊 30 個帳號；同一個 Wi-Fi 的人會共用來源
 let simple = false;                        // 簡單版：只在店內使用，沒有顧客頁
@@ -403,10 +405,11 @@ function refInfo(ref) {
 
 // ───────────────────────── 路由 ─────────────────────────
 const routes = [];
-function route(method, pattern, handler, auth = null) {
+// handler 在資料庫交易裡執行，而交易是一個接一個處理的；要等外部服務的工作放在 before，先做完再進交易。
+function route(method, pattern, handler, auth = null, before = null) {
   const keys = [];
   const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
-  routes.push({ method, re, keys, handler, auth });
+  routes.push({ method, re, keys, handler, auth, before });
 }
 
 // 只有線上版才有的功能：顧客帳號、線上下單、評價與第三方登入。簡單版一律拒絕。
@@ -908,20 +911,25 @@ const PROVIDERS = {
     label: 'GitHub', id: process.env.GITHUB_CLIENT_ID, secret: process.env.GITHUB_CLIENT_SECRET,
     authUrl: 'https://github.com/login/oauth/authorize', tokenUrl: 'https://github.com/login/oauth/access_token',
     userUrl: 'https://api.github.com/user', scope: 'read:user',
-    profile: (p) => ({ pid: String(p.id), name: p.name || p.login }),
+    profile: (p) => ({ pid: p.id, name: p.name || p.login }),
   },
   google: {
     label: 'Google', id: process.env.GOOGLE_CLIENT_ID, secret: process.env.GOOGLE_CLIENT_SECRET,
     authUrl: 'https://accounts.google.com/o/oauth2/v2/auth', tokenUrl: 'https://oauth2.googleapis.com/token',
     userUrl: 'https://openidconnect.googleapis.com/v1/userinfo', scope: 'openid profile',
-    profile: (p) => ({ pid: String(p.sub), name: p.name || 'Google 使用者' }),
+    profile: (p) => ({ pid: p.sub, name: p.name }),
   },
 };
 route('GET', '/api/auth/providers', () => Object.fromEntries(Object.entries(PROVIDERS).map(([k, p]) => [k, { label: p.label, enabled: !!(p.id && p.secret) }])));
 
-route('GET', '/auth/:provider', (c) => {
-  const p = PROVIDERS[c.params.provider] || fail(404, '不支援的登入方式');
+function providerOf(name) {
+  const p = Object.hasOwn(PROVIDERS, name) ? PROVIDERS[name] : fail(404, '不支援的登入方式');
   if (!p.id || !p.secret) fail(400, `${p.label} 登入尚未設定（請設定環境變數，見 README）`);
+  return p;
+}
+
+route('GET', '/auth/:provider', (c) => {
+  const p = providerOf(c.params.provider);
   const state = crypto.randomBytes(16).toString('hex');
   const q = new URLSearchParams({ client_id: p.id, redirect_uri: `${BASE_URL}/auth/${c.params.provider}/callback`, scope: p.scope, state, response_type: 'code' });
   c.afterCommit = () => {
@@ -930,29 +938,45 @@ route('GET', '/auth/:provider', (c) => {
   };
 });
 
-route('GET', '/auth/:provider/callback', async (c) => {
-  const name = c.params.provider;
-  const p = PROVIDERS[name] || fail(404, '不支援的登入方式');
-  const code = c.query.get('code');
-  const state = c.query.get('state');
-  if (!code || !state || state !== parseCookies(c.req).oauth_state) fail(400, '登入驗證失敗，請重新登入');
-  if (typeof fetch !== 'function') fail(500, '第三方登入需要 Node.js 18 以上');
-  const tokRes = await fetch(p.tokenUrl, {
-    method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ client_id: p.id, client_secret: p.secret, code, grant_type: 'authorization_code', redirect_uri: `${BASE_URL}/auth/${name}/callback` }),
-  });
-  const tok = await tokRes.json().catch(() => ({}));
-  if (!tok.access_token) fail(400, `${p.label} 登入失敗`);
-  const prof = await (await fetch(p.userUrl, { headers: { Authorization: `Bearer ${tok.access_token}`, 'User-Agent': 'breakfast-shop', Accept: 'application/json' } })).json();
-  const { pid, name: display } = p.profile(prof);
-  let u = db.users.find((x) => x.provider === name && x.providerId === pid);
+// 向第三方查登入者是誰。對方可能很慢或沒有回應，所以不在資料庫交易裡等，並限制時間與同時等待的人數。
+let loginsWaiting = 0;
+async function readProfile({ req, params, query }) {
+  const p = providerOf(params.provider);
+  const code = query.get('code');
+  const state = query.get('state');
+  if (!code || !state || state !== parseCookies(req).oauth_state) fail(400, '登入驗證失敗，請重新登入');
+  if (loginsWaiting >= MAX_LOGINS) fail(503, '現在很多人在登入，請稍後再試');
+  loginsWaiting++;
+  const signal = AbortSignal.timeout(LOGIN_WAIT);   // 下面兩個請求合計的時間
+  try {
+    const tokRes = await fetch(p.tokenUrl, {
+      method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, signal,
+      body: new URLSearchParams({ client_id: p.id, client_secret: p.secret, code, grant_type: 'authorization_code', redirect_uri: `${BASE_URL}/auth/${params.provider}/callback` }),
+    });
+    const tok = await tokRes.json();
+    if (!tok.access_token) fail(400, `${p.label} 登入失敗，請重新登入`);
+    const userRes = await fetch(p.userUrl, { headers: { Authorization: `Bearer ${tok.access_token}`, 'User-Agent': 'breakfast-shop', Accept: 'application/json' }, signal });
+    const { pid, name } = userRes.ok ? p.profile(await userRes.json()) : {};
+    // 沒有使用者編號就不能登入，否則每個遇到這種狀況的人都會進到同一個帳號
+    if (!pid) fail(502, `${p.label} 沒有提供帳號資料，請稍後再試`);
+    return { pid: String(pid), name: String(name || `${p.label} 使用者`).slice(0, 20) };
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    return signal.aborted ? fail(504, `${p.label} 沒有回應，請稍後再試`) : fail(502, `${p.label} 登入失敗，請稍後再試`);
+  } finally { loginsWaiting--; }
+}
+
+route('GET', '/auth/:provider/callback', (c) => {
+  const provider = c.params.provider;
+  const { pid, name } = c.prepared;
+  let u = db.users.find((x) => x.provider === provider && x.providerId === pid);
   if (!u) {
-    u = { id: nextId('user'), username: `${name}_${pid}`, name: String(display).slice(0, 20), role: 'customer', points: 0, provider: name, providerId: pid, createdAt: new Date().toISOString() };
+    u = { id: nextId('user'), username: `${provider}_${pid}`, name, role: 'customer', points: 0, provider, providerId: pid, createdAt: new Date().toISOString() };
     db.users.push(u);
   }
   startSession(c.res, u);
   c.afterCommit = () => { c.res.writeHead(302, { Location: '/' }); c.res.end(); };
-});
+}, null, readProfile);
 
 // ───────────────────────── 靜態檔案 ─────────────────────────
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
@@ -1032,6 +1056,8 @@ const server = http.createServer(async (req, res) => {
     const params = {};
     const m = r.re.exec(url.pathname);
     r.keys.forEach((k, i) => { params[k] = m[i + 1]; });
+    const query = url.searchParams;
+    const prepared = r.before ? await r.before({ req, params, query }) : null;
     let c;
     if (waiting >= MAX_QUEUE) fail(503, '現在很多人在使用，請稍後再試');
     const out = await withState(async client => {
@@ -1039,7 +1065,7 @@ const server = http.createServer(async (req, res) => {
       if (r.auth && !user) fail(401, '請先登入');
       if (r.auth === 'boss' && user.role !== 'boss') fail(403, '只有老闆可以使用這個功能');
       if (r.auth === 'customer' && user.role !== 'customer') fail(403, '請使用顧客帳號');
-      c = { req, res, params, query: url.searchParams, body, user, client, status: 200 };
+      c = { req, res, params, query, body, user, client, prepared, status: 200 };
       return r.handler(c);
     });
     if (c.afterCommit) c.afterCommit();
