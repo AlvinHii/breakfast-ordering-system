@@ -92,9 +92,10 @@ async function openPage(route, { url, cookie, now }) {
     }
     clock = until;
   }
-  // 整個視窗的事件；離開頁面、按上一頁回來時，瀏覽器保留原本的頁面（persisted）
+  // 整個視窗的事件：leave 離開頁面，back 按上一頁回來。瀏覽器保留原本的頁面時 persisted 是 true；
+  // 第一次打開頁面也會有 pageshow，那時是 false
   const view = new EventTarget();
-  const turn = async name => { view.dispatchEvent(Object.assign(new Event(name), { persisted: true })); await settle(); };
+  const turn = async (name, persisted = true) => { view.dispatchEvent(Object.assign(new Event(name), { persisted })); await settle(); };
 
   const context = vm.createContext({
     console, crypto, URL, Blob, Intl, structuredClone,
@@ -121,6 +122,6 @@ async function openPage(route, { url, cookie, now }) {
   // 收集提示訊息，測試可以檢查顧客看到什麼
   vm.runInContext('toast = (text) => { toasts.push(text); }', Object.assign(context, { toasts: messages }));
   for (const [, code] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) await run(code);
-  return { run, find, messages, streams, wait, leave: () => turn('pagehide'), back: () => turn('pageshow'), html: selector => find(selector).innerHTML };
+  return { run, find, messages, streams, wait, leave: () => turn('pagehide'), back: persisted => turn('pageshow', persisted), html: selector => find(selector).innerHTML };
 }
 module.exports = { openPage };

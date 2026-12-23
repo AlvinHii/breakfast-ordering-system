@@ -668,6 +668,20 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     await office.streams.at(-1).receive('order', late);
     await phone.streams.at(-1).receive('order', accepted);
     assert.deepEqual([office.messages.length, phone.messages.length], [1, 1]);
+    // 顧客看別的網站時餐點完成，按上一頁回來才知道；購物車的內容還在
+    await phone.run("cart = [{ type: 'item', ref: 1, key: 'item:1', qty: 2 }]; renderCart()");
+    await phone.leave();
+    await api(`/api/boss/orders/${early.id}/status`, { cookie: boss, body: { status: '製作完成' } });
+    await phone.back();
+    await phone.streams.at(-1).accept();
+    assert.deepEqual(phone.messages.slice(1), [`餐點完成，請取餐｜取餐號碼 ${accepted.number}`]);
+    assert.match(phone.html('#cart'), /蛋餅[\s\S]*<\/button>2<button/);
+    // 在同一頁重新登入會換一條新的連線，舊的不可以跟著回來
+    const { length } = phone.streams;
+    await phone.run('afterLogin(false)');
+    await phone.leave();
+    await phone.back();
+    assert.deepEqual(phone.streams.slice(length - 1).map(s => s.readyState), [2, 2, 0]);
     await api('/api/boss/menu/6/soldout', { cookie: boss, body: { soldOut: false } });
     for (const o of [early, late]) await api(`/api/boss/orders/${o.id}/cancel`, { cookie: boss, body: {} });
   });

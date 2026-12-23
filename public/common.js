@@ -120,6 +120,13 @@ function connectEvents(handlers, reload) {
     missed = true;
     timer = setTimeout(connect, Math.min(30, 3 * 2 ** tries++) * 1000 * (1 + Math.random()));
   }
+  // 離開頁面時關閉：瀏覽器會保留上一頁，沒關的連線會用滿每個網站 6 條的上限（HTTP/1.1），下一頁就要等很久。
+  // 按上一頁回來時頁面內容都還在，重新連線就好；persisted 是 false 表示頁面剛打開，已經連過了
+  const stop = () => { clearTimeout(timer); es.close(); };
+  const leave = () => { missed = true; stop(); };
+  const back = (e) => { if (e.persisted) connect(); };
+  addEventListener('pagehide', leave);
+  addEventListener('pageshow', back);
   connect();
-  return { close() { clearTimeout(timer); es.close(); } };
+  return { close() { stop(); removeEventListener('pagehide', leave); removeEventListener('pageshow', back); } };
 }

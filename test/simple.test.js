@@ -332,6 +332,71 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     await stop(shop);
   });
 
+  await t.test('leaving a page closes its live updates, coming back opens them and catches up', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'leave.db') });
+    const cookie = await login(shop);
+    const sell = async () => (await api('/api/pos/orders', { instance: shop, cookie, body: counter(), status: 201 })).value.number;
+    for (const [route, place] of [['/boss', '#lMaking'], ['/pos', '#todayList'], ['/bill', '#bill']]) {
+      const page = await openPage(route, { url: shop.url, cookie });
+      await page.back(false);   // 頁面第一次載入完成
+      assert.equal(page.streams.length, 1, `${route} 打開時只需要一條連線`);
+      await page.streams[0].accept();
+      if (route === '/pos') await page.run(`setDining('內用'); $('#remark').value = '不要切';
+        for (let i = 0; i < 2; i++) addLine({ type: 'item', ref: 4, choices: { 冰塊: ['少冰'], 甜度: ['無糖'] } })`);
+      const ticket = () => page.run("[$('#lines')?.innerHTML, $('#total')?.textContent, $('#remark')?.value, typeof dining === 'string' && dining].join()");
+      const before = await ticket();
+      // 瀏覽器會保留離開的頁面，連線沒有關就會一直占著，下一頁可能連不上
+      await page.leave();
+      assert.equal(page.streams[0].readyState, 2, `${route} 離開後連線要關閉`);
+      const number = await sell();
+      await page.wait(600);
+      assert.equal(page.streams.length, 1, `${route} 離開後不可以自己重連`);
+      await page.back();
+      assert.equal(page.streams.length, 2, `${route} 回來後要重新連線`);
+      await page.streams[1].accept();
+      assert.ok(page.html(place).includes(number), `${route} 要補上離開期間的訂單`);
+      assert.equal(await ticket(), before, '點到一半的內容要留著');
+      if (route === '/pos') assert.match(before, /奶茶[\s\S]*少冰、無糖[\s\S]*\$50,不要切,內用$/);
+      // 還在等待重連時離開，也不可以在離開後連線
+      await page.streams[1].refuse();
+      await page.leave();
+      await page.wait(600);
+      assert.equal(page.streams.length, 2, `${route} 離開後不可以自己重連`);
+      await page.back();
+      await page.wait(600);
+      assert.equal(page.streams.length, 3, `${route} 回來後只需要一條連線`);
+    }
+    await stop(shop);
+  });
+
+  await t.test('live updates closed on purpose never come back', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'closed.db') });
+    const cookie = await login(shop);
+    for (const [when, act] of [
+      ['已經接上', () => {}],
+      ['等待重連', page => page.streams[0].refuse()],
+      ['離開頁面後', page => page.leave()],
+      ['重新讀取到一半', async page => {
+        await page.streams[0].drop();
+        await page.run("fetch = () => new Promise((_, fail) => { release = () => fail(new TypeError('連不上')); })");
+        await page.streams[0].accept();
+      }],
+    ]) {
+      const page = await openPage('/boss', { url: shop.url, cookie });
+      await page.run('release = () => {}');
+      await page.streams[0].accept();
+      await act(page);
+      await page.run('es.close()');
+      await page.run('release()');
+      await page.wait(600);
+      await page.leave();
+      await page.back();
+      await page.wait(600);
+      assert.deepEqual(page.streams.map(s => s.readyState), [2], `${when}主動關閉，不可以再重連`);
+    }
+    await stop(shop);
+  });
+
   await t.test('menu expansion adds the full sample menu', async () => {
     const file = path.join(scratch, 'menu.db');
     const expand = (...args) => {
