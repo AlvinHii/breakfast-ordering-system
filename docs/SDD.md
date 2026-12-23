@@ -3,7 +3,7 @@
 - 專案名稱：北寧路早餐店 線上點餐與製作管理系統
 - 撰寫日期：2026/10/26
 - 發展者：許能翔，陳科宇，林偉翔，江宗衡，簡誌均
-- 對應文件：專案需求規格文件（SRD）0.8（2026/12/23）
+- 對應文件：專案需求規格文件（SRD）0.9（2026/12/23）
 - 成果影片：[Iteration 1](https://youtu.be/fi60h_EUN3s)、[Iteration 2](https://youtu.be/4qiY5Dn7vMs)、[Iteration 3](https://youtu.be/X7-JgUvkjRE)
 
 ---
@@ -19,6 +19,7 @@
 | 0.5 | Iteration 3：第 1 節改為 C4 Level 1 系統情境圖與 Level 2 容器圖；新增取餐時段容量上限與額滿自動順延（FR-22）的介面、流程、畫面（UI-12）、資料（schema v4，重複送單防護後為 v5）、類別與設計議題 11；新增櫃檯 POS 點餐（FR-23）的介面、畫面（UI-13）、訂單欄位與設計議題 12、點餐流程圖；新增架設時選擇儲存方式（FR-24）的 SqliteStorage、安裝檔與設計議題 13、列印今日帳單（FR-25）的介面與畫面（UI-14）、使用量限制（NFR-11）與設計議題 14、重複送單防護（FR-26）與設計議題 15；沒有照片的餐點以品名第一個字代替並重拍全部截圖；更新測試紀錄、部署設定與 CI/CD；補上測試文件（TD）與三次成果影片連結 | 2026/12/22 |
 | 0.6 | Iteration 3 後的改善：第三方登入改在交易外等待並限時（2.1、2.6、2.7、設計議題 16）、逾時訂單按接單時立即取消（2.5、設計議題 5）、購物車與確認視窗說明付款方式（UI-04）、語法檢查納入網頁裡的程式、測試只准連本機資料庫（7.4） | 2026/12/23 |
 | 0.7 | Iteration 3 後的改善：線上點餐選內用或外帶（FR-27）、線上訂單取餐時記錄付款方式（FR-28）的介面（2.3、2.5）、流程（3.1、3.2）、畫面（UI-04～UI-06、UI-14）、資料欄位（5.1、5.3）與設計議題 17；重拍有變動的截圖 | 2026/12/23 |
+| 0.8 | Iteration 3 後的改善：未取餐與暫停線上點餐（FR-29）的介面（2.3、2.5、2.6）、流程與狀態（3.2、3.4、3.6）、畫面（UI-04～UI-08、UI-10、UI-14）、資料（schema v6，5.1、5.4）、類別與設計議題 18；資料庫比程式新時說明原因並補上退版步驟（7.1）；新增壓力測試與結果（7.4、設計議題 19）；重拍有變動的截圖 | 2026/12/23 |
 
 ---
 
@@ -94,7 +95,7 @@
 
 | 介面名稱 | 介面提供者 | 介面使用者 | 連結方式 | 輸入資料 | 輸出資料 | 介面描述 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 送出訂單 | 訂單模組 | 顧客頁 `review()` | POST /api/orders | items[type, ref, qty, choices 或 parts]、dining（內用／外帶）、pickupTime、usePoints、remark（選填，50 字內）、requestedTime（選填，額滿順延時原本選的時間，需早於 pickupTime）、requestKey（選填，送單編號，32 個十六進位字元） | 訂單（狀態：待接單、number 為 null；順延時含 requestedTime；重送時含 repeated） | 伺服器依選項群組重新計價，檢查營業時間、內用外帶、取餐時間、數量 1–20、點數與時段容量；成功回 201，時段額滿回 409 並附最近可取餐時間；同一位使用者的 requestKey 已有訂單時回 200 與原訂單，不再檢查或建立 |
+| 送出訂單 | 訂單模組 | 顧客頁 `review()` | POST /api/orders | items[type, ref, qty, choices 或 parts]、dining（內用／外帶）、pickupTime、usePoints、remark（選填，50 字內）、requestedTime（選填，額滿順延時原本選的時間，需早於 pickupTime）、requestKey（選填，送單編號，32 個十六進位字元） | 訂單（狀態：待接單、number 為 null；順延時含 requestedTime；重送時含 repeated） | 伺服器依選項群組重新計價，檢查營業時間、內用外帶、取餐時間、數量 1–20、點數與時段容量；成功回 201，時段額滿回 409 並附最近可取餐時間；同一位使用者的 requestKey 已有訂單時回 200 與原訂單，不再檢查或建立；暫停線上點餐的顧客回 403，訊息說明原因與恢復時間 |
 | 我的訂單 | 訂單模組 | 顧客頁 `loadOrders()` | GET /api/my/orders | — | 最近 50 筆訂單 | 「我的訂單」進度條 |
 | 顧客取消 | 訂單模組 | 顧客頁 `cancelOrder()` | POST /api/orders/:id/cancel | 訂單 id | 訂單 | 僅限待接單，退回使用的點數 |
 | 評價 | 統計與評價模組 | 顧客頁 `openRate()` | POST /api/orders/:id/rate | ratings[ref, stars 0–5, comment 200 字內] | 訂單（rated 為 true） | 製作完成或已取餐後可評價，每筆訂單一次 |
@@ -105,24 +106,27 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | 事件串流 | 即時推播模組 | common.js `connectEvents()`（顧客頁、老闆後台、櫃檯 POS 共用） | GET /api/events（text/event-stream） | cookie | `order`、`me`、`menu` 事件 | 訂單變動推給老闆與該顧客；點數變動推給本人；菜單或設定變動推給所有連線；有設定時段容量時，新訂單、拒絕、取消、逾時取消也送 `menu` 事件讓頁面重算剩餘份數；每 25 秒送心跳 |
 
-### 2.5 老闆後台與櫃檯 POS（FR-9～FR-16、FR-22、FR-23、FR-25）
+### 2.5 老闆後台與櫃檯 POS（FR-9～FR-16、FR-22、FR-23、FR-25、FR-28、FR-29）
 
 | 介面名稱 | 介面提供者 | 介面使用者 | 連結方式 | 輸入資料 | 輸出資料 | 介面描述 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 查詢訂單 | 訂單模組 | 後台、櫃檯 POS `loadOrders()` | GET /api/boss/orders | — | 今日訂單與所有未結束訂單 | 訂單看板資料；POS 只取其中的現場單顯示「今日現場單」 |
 | 接單 | 訂單模組 | 後台 `act()` | POST /api/boss/orders/:id/accept | 訂單 id | 訂單（含序號 A01…） | 序號每日重編；取餐時間已過則回 400，並在同一筆交易內取消、退回點數 |
 | 拒絕 | 訂單模組 | 後台 `reject()` | POST /api/boss/orders/:id/reject | reason（50 字內） | 訂單 | 拒絕原因顯示給顧客，退回點數 |
-| 更新進度 | 訂單模組 | 後台 `setSt()`、`pickUp()`、`pay()` | POST /api/boss/orders/:id/status | status：製作完成或已取餐；payMethod（現金／行動支付，線上訂單改為已取餐時必填） | 訂單 | 只允許「已接單→製作完成→已取餐」；線上訂單於已取餐時記錄付款方式並發放點數，沒有選付款方式回 400 且狀態不變；合計 0 元的訂單與現場單不需要 payMethod，現場單送了也不採用 |
+| 更新進度 | 訂單模組 | 後台 `setSt()`、`pickUp()`、`pay()` | POST /api/boss/orders/:id/status | status：製作完成或已取餐；payMethod（現金／行動支付，線上訂單改為已取餐時必填） | 訂單 | 只允許「已接單→製作完成→已取餐」；線上訂單於已取餐時記錄付款方式並發放點數，沒有選付款方式回 400 且狀態不變；合計 0 元的訂單與現場單不需要 payMethod，現場單送了也不採用；標記未取餐的訂單當天可以改為已取餐，並再扣一次退回的點數，點數不足或已過當天回 400 |
+| 標記未取餐 | 訂單模組 | 後台 `noShow()` | POST /api/boss/orders/:id/no-show | 訂單 id | 訂單（狀態：已取消，含 noShowAt） | 限已接單或製作完成的線上訂單，取餐時間後至少 30 分鐘；退回使用的點數，時段份數不變，通知顧客 |
+| 暫停名單 | 帳號模組 | 後台 `loadBlocked()` | GET /api/boss/blocked | — | 顧客 id、姓名、恢復時間、未取餐的訂單日期與號碼 | 只列出目前暫停線上點餐的顧客 |
+| 提早恢復 | 帳號模組 | 後台 `unblock()` | POST /api/boss/users/:id/unblock | 顧客 id | 顧客資料 | 記下恢復時間，在那之前的未取餐不再計算；通知顧客的頁面 |
 | 櫃檯 POS 點餐 | 訂單模組 | POS「確認收款」按鈕，成功後呼叫 `showReceipt()` | POST /api/pos/orders | items（同線上下單）、remark、dining（內用／外帶）、payMethod（現金／行動支付）、cashReceived、requestKey（選填） | 訂單（status 已接單、number、source pos） | 營業時間內才可結帳；伺服器重新計價；現金收款 0–100000 且不少於合計；直接取號、計入時段份數但不受容量限制；不扣也不發點數；requestKey 已有訂單時回傳原訂單 |
 | 老闆取消 | 訂單模組 | 後台 `cancelOrder()` | POST /api/boss/orders/:id/cancel | 訂單 id | 訂單 | 已拒絕、已取消以外皆可取消；退回使用點數並扣回已發點數 |
 | 餐點管理 | 菜單模組 | 後台 `editItem()`、`delItem()` | GET、POST /api/boss/menu；PUT、DELETE /api/boss/menu/:id | 名稱、單價、分類、說明、groups、照片、上架狀態 | 餐點 | 選項群組最多 6 組、每組最多 12 個選項、加價 0–500；被套餐使用的餐點不可刪除 |
 | 今日售完 | 菜單模組 | 後台 `toggleSoldOut()` | POST /api/boss/menu/:id/soldout | soldOut（true／false） | 餐點（含 soldOutDate） | 寫入或清除今天的台北日期；`/api/menu` 回傳 soldOut 旗標，套餐內任一項售完即整個套餐 soldOut；下單時以 `isSoldOut()` 阻擋 |
 | 套餐管理 | 菜單模組 | 後台 `editCombo()`、`delCombo()` | POST /api/boss/combos；PUT、DELETE /api/boss/combos/:id | 名稱、價格、說明、items[ref, qty]、照片、上架狀態 | 套餐 | 套餐內每項數量 1–10 |
 | 上傳照片 | 菜單模組 | 後台 `bindPhoto()` | POST /api/boss/upload | dataUrl（前端已縮圖的 base64） | 照片網址 | PNG／JPG／WEBP／GIF，解碼後非空且 2 MB 內，檔名隨機，內容保存 PostgreSQL photos |
-| 營業設定 | 設定模組 | 後台 `saveSettings()` | GET、PUT /api/boss/settings | open、close、accepting、pointRate、slotCapacity | 設定 | 打烊需晚於開店；點數門檻 1–1000 元；時段容量 0–200 份（0 為不限制） |
-| 銷售統計 | 統計與評價模組 | 後台 `loadStats()` | GET /api/boss/stats?range=today、month、all | range | 有效訂單數、營業額、客單價、點數折抵、銷售排行、各狀態數、評價分布、bySource（線上／現場的單數與營業額） | 有效訂單為已接單、製作完成、已取餐 |
-| 歷史報表 | 統計與評價模組 | 後台 `loadHistory()` | GET /api/boss/history?from=YYYY-MM-DD&to=YYYY-MM-DD | from、to | 區間摘要（有效訂單數、營業額、客單價、點數折抵、各狀態數）、每日營業額、訂單明細（最多 500 筆）與是否截斷 | 區間最多 366 天；日期格式錯誤或順序顛倒回 400；CSV 由前端 `historyCsv()` 依回傳明細產生 |
-| 今日帳單 | 統計與評價模組 | 帳單頁 `load()` | GET /api/boss/daily-bill | — | date、readAt（讀取時間）、printedBy、營業時間、summary（有效訂單、份數、小計、折抵、營業額；各付款方式的單數與金額：cash、mobile 為櫃檯，onlineCash、onlineMobile、onlineUnpaid、onlineUnrecorded、onlineFree 為線上；online 為線上合計，unpicked 為還沒取餐；待接單／已取消／已拒絕單數）、items（各餐點份數與金額）、orders（當日全部訂單，依下單順序） | 只含台北時間當天的訂單；有效訂單的定義和銷售統計相同；`payKind()` 把每張有效訂單歸到一種付款方式，七項相加等於營業額；餐點名稱與價格取訂單成立時的內容 |
+| 營業設定 | 設定模組 | 後台 `saveSettings()` | GET、PUT /api/boss/settings | open、close、accepting、pointRate、slotCapacity | 設定 | 打烊需晚於開店；點數門檻 1–1000 元；時段容量 0–200 份（0 為不限制）；回傳內容另含未取餐規則 noShow（wait、days、max），由程式設定，不能修改 |
+| 銷售統計 | 統計與評價模組 | 後台 `loadStats()` | GET /api/boss/stats?range=today、month、all | range | 有效訂單數、營業額、客單價、點數折抵、銷售排行、各狀態數、評價分布、bySource（線上／現場的單數與營業額） | 有效訂單為已接單、製作完成、已取餐；各狀態數把未取餐和已取消分開 |
+| 歷史報表 | 統計與評價模組 | 後台 `loadHistory()` | GET /api/boss/history?from=YYYY-MM-DD&to=YYYY-MM-DD | from、to | 區間摘要（有效訂單數、營業額、客單價、點數折抵、各狀態數）、每日營業額、訂單明細（最多 500 筆）與是否截斷 | 區間最多 366 天；日期格式錯誤或順序顛倒回 400；各狀態數把未取餐和已取消分開；CSV 由前端 `historyCsv()` 依回傳明細產生 |
+| 今日帳單 | 統計與評價模組 | 帳單頁 `load()` | GET /api/boss/daily-bill | — | date、readAt（讀取時間）、printedBy、營業時間、summary（有效訂單、份數、小計、折抵、營業額；各付款方式的單數與金額：cash、mobile 為櫃檯，onlineCash、onlineMobile、onlineUnpaid、onlineUnrecorded、onlineFree 為線上；online 為線上合計，unpicked 為還沒取餐；待接單／已取消／未取餐／已拒絕單數）、items（各餐點份數與金額）、orders（當日全部訂單，依下單順序） | 只含台北時間當天的訂單；有效訂單的定義和銷售統計相同；`payKind()` 把每張有效訂單歸到一種付款方式，七項相加等於營業額；餐點名稱與價格取訂單成立時的內容 |
 
 ### 2.6 後端內部介面
 
@@ -130,8 +134,9 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | 選項計價 | 訂單模組 `resolveChoices()` | 送出訂單路由 | 函式呼叫 | 餐點、顧客選擇 | 加價金額、明細文字、整理後選擇 | 驗證必選、單選、複選規則 |
 | 建立訂單明細 | 訂單模組 `buildLines()` | 送出訂單、櫃檯 POS 路由 | 函式呼叫 | 品項清單、營業狀態 | 含單價、加價與明細文字的品項 | 檢查上架、售完、數量與選項，依伺服器菜單重新計價；線上與現場共用 |
-| 時段份數 | 訂單模組 `slotLoad()` | 菜單與送出訂單路由 | 函式呼叫 | 日期 | 各 15 分鐘時段已訂份數 | 每次由訂單即時加總，已拒絕、已取消不計 |
+| 時段份數 | 訂單模組 `slotLoad()` | 菜單與送出訂單路由 | 函式呼叫 | 日期 | 各 15 分鐘時段已訂份數 | 每次由訂單即時加總，已拒絕、已取消不計，未取餐仍計入 |
 | 最近可取餐時間 | 訂單模組 `nextOpenTime()` | 送出訂單路由 | 函式呼叫 | 各時段份數、起始時間、份數、打烊時間、上限 | 時間或 null | 以 5 分鐘為單位往後找第一個放得下的時間 |
+| 暫停線上點餐 | 帳號模組 `pausedUntil()`、`blockedReason()` | 送出訂單、目前登入者、暫停名單 | 函式呼叫 | 顧客 | 恢復時間、說明文字 | 由訂單的 noShowAt 即時計算：30 天內、最近一次提早恢復之後滿 3 次就暫停；不另外存次數 |
 | 查詢第三方身分 | 帳號模組 `readProfile()` | HTTP 入口，進交易前呼叫 | 非同步函式 | code、state、cookie | 使用者編號與暱稱 | 由 `route()` 的 before 參數指定；限時 10 秒、同時最多 20 個；結果交給路由建立帳號與 Session |
 | 逾時取消 | 訂單模組 `expireOrders()` | 計時器、接單路由 | 函式呼叫（每 30 秒） | — | — | 取消取餐時間已到的待接單訂單並退點、推播 |
 | 存檔 | 資料存取模組 `save()` | 所有寫入路由 | 函式呼叫 | 記憶體中的 db | dirty 變更標記 | save() 僅標記變更；withState() 在交易成功時用 Storage.save() 更新異動列，提交後才回應 |
@@ -140,7 +145,7 @@
 | 讀寫快照 | Storage.load()／save() | withState() | 非同步函式 | client、state、previous | 業務資料 | 查詢資料表，僅更新異動資料列；參數化 SQL |
 | 照片保存與讀取 | Storage.putPhoto()／getPhoto() | 上傳路由／靜態服務 | 非同步函式 | 名稱、格式、Buffer | 圖片資料或 URL | 保留 /uploads/ 網址，資料來自 photos |
 | 儲存方式選擇 | Config.storageKind() | server.js 啟動、check.js | 函式呼叫 | STORAGE、DATABASE_URL、NODE_ENV | `sqlite` 或 `postgres` | 沒有 STORAGE 但有 DATABASE_URL 時為 postgres；都沒有時提示先設定；舊設定 json 視為 sqlite；正式環境不接受 sqlite |
-| 簡單版存取 | SqliteStorage（和 Storage 相同的方法） | withState()、上傳路由、靜態服務 | 非同步函式 | 同 Storage | 同 Storage | 使用 Node.js 內建的 `node:sqlite`；BEGIN IMMEDIATE、COMMIT／ROLLBACK，只寫入異動資料列；照片存在同一個檔案 |
+| 簡單版存取 | SqliteStorage（和 Storage 相同的方法） | withState()、上傳路由、靜態服務 | 非同步函式 | 同 Storage | 同 Storage | 使用 Node.js 內建的 `node:sqlite`；BEGIN IMMEDIATE、COMMIT／ROLLBACK，只寫入異動資料列；照片存在同一個檔案；啟動時依檔案版本補上新欄位，檔案比程式新時停止啟動 |
 | 來源與次數限制 | network.js：isLocalNetwork()、clientIp()、RateLimiter | 每個請求、註冊、登入鎖定 | 函式呼叫 | 連線位址、標頭 | 是否允許 | 部署在 Render 時由 `CF-Connecting-IP` 取得來源；讀不到時不計次，避免把所有客人當成同一個來源 |
 
 ### 2.7 錯誤回應
@@ -171,7 +176,7 @@ flowchart TD
   G -- "是" --> I["選內用或外帶<br/>選擇取餐時間（額滿時段自動順延<br/>到最近有名額的時間）<br/>輸入折抵點數"]
   I --> J["確認視窗核對明細"]
   J --> K["送出訂單"]
-  K --> L{"伺服器檢查<br/>營業時間、內用外帶、取餐時間、選項、數量、點數、時段容量"}
+  K --> L{"伺服器檢查<br/>是否暫停線上點餐、營業時間、內用外帶、取餐時間、選項、數量、點數、時段容量"}
   L -- "不通過" --> M["顯示錯誤訊息"] --> I
   L -- "通過" --> N["建立訂單：待接單<br/>扣除折抵點數"]
   N --> DB{"資料庫提交成功？"}
@@ -198,7 +203,12 @@ flowchart TD
   G -- "是" --> H["系統拒絕接單並自動取消"] --> F
   G -- "否" --> I["產生序號，移到製作清單<br/>依取餐時間排序"]
   I --> J["製作完成，移到待取餐"]
-  J --> K{"線上訂單，而且還要付款？"}
+  J --> O{"顧客來取餐？"}
+  O -- "取餐時間過 30 分鐘仍沒來" --> P["線上訂單按「未取餐」<br/>不計營業額，退回點數"]
+  P --> Q{"當天才來？"}
+  Q -- "否" --> F
+  Q -- "是" --> L
+  O -- "是" --> K{"線上訂單，而且還要付款？"}
   K -- "是" --> L["按「已取餐」，選現金或行動支付"] --> M["標記已取餐，記錄付款方式"] --> F
   K -- "否：現場單已付過，或點數全額折抵" --> N["按「已取餐」，標記已取餐"] --> F
 ```
@@ -237,10 +247,11 @@ stateDiagram-v2
   待接單 --> 已拒絕 : 老闆拒絕，退回點數
   待接單 --> 已取消 : 顧客取消或逾時自動取消，退回點數
   已接單 --> 製作完成 : 老闆標記完成
-  已接單 --> 已取消 : 老闆取消，退回點數
+  已接單 --> 已取消 : 老闆取消或標記未取餐，退回點數
   製作完成 --> 已取餐 : 老闆標記已取餐，線上單記錄付款方式並發放點數
-  製作完成 --> 已取消 : 老闆取消，退回點數
+  製作完成 --> 已取消 : 老闆取消或標記未取餐，退回點數
   已取餐 --> 已取消 : 老闆取消，退回點數並扣回已發點數
+  已取消 --> 已取餐 : 標記未取餐後，顧客當天來取餐並付款
   已取餐 --> [*]
   已拒絕 --> [*]
   已取消 --> [*]
@@ -252,6 +263,7 @@ stateDiagram-v2
 - 「已接單」「製作完成」「已取餐」計入銷售統計（有效訂單）。
 - 「製作完成」或「已取餐」後顧客可評價一次（見設計議題 6）。
 - 待接單訂單距離取餐 10 分鐘內，後台卡片顯示紅色提醒。
+- 「未取餐」不是另一個狀態，而是「已取消」加上 `noShowAt`（標記時間）；畫面、統計與帳單都分開顯示（見設計議題 18）。
 
 ### 3.5 即時通知流程（Sequence Diagram，對應 FR-7、FR-9、FR-10）
 
@@ -292,6 +304,7 @@ sequenceDiagram
 | 顧客取消 | 僅待接單時可取消，顯示已取消 | 訂單不再可接，退回折抵點數 |
 | 待接單逾時 | 顯示已取消並收到狀態更新 | 服務運作時定期檢查；過取餐時間不可再接受，按接單時立即取消並退回點數 |
 | 老闆取消已取餐訂單 | 顯示已取消 | 退回折抵點數並扣回已發點數，不再列入有效銷售 |
+| 顧客沒有來取餐 | 收到通知，訂單顯示未取餐；30 天內滿 3 次時送出按鈕停用，購物車寫明恢復時間 | 過取餐時間 30 分鐘後由老闆標記；伺服器在下單時再檢查一次；當天來時可改回已取餐 |
 | 送出後想改餐點 | 目前沒有直接編輯已送訂單功能 | 待接單可取消後重下，其他狀態聯絡店家 |
 | 資料庫寫入失敗 | 回傳失敗，不應收到成功通知 | 交易回滾，不改存到本機檔案或假示範資料繼續執行 |
 | 網路中斷、送單結果不明 | 提示「請直接再按一次，不會重複下單」，購物車或 POS 目前這一單保留 | 再送時用同一個 requestKey，伺服器回傳已成立的訂單（設計議題 15） |
@@ -326,26 +339,26 @@ sequenceDiagram
 | UI-01 | 登入與註冊 | 帳號密碼登入、註冊切換、GitHub／Google 登入按鈕；錯誤訊息顯示於對話框內 |
 | UI-02 | 菜單頁 | 頂部顯示營業狀態；分類列可點選跳到該分類；餐點依分類排成照片卡片，顯示品名、價格、說明、評分與「本月熱門」標籤，沒有照片時放品名的第一個字；整張卡片都可點 |
 | UI-03 | 品項與套餐對話框 | 選項群組以晶片按鈕呈現（單選、可不選、複選，加價顯示在選項上）；套餐逐項列出內含餐點的選項；「加入訂單」按鈕即時顯示含加價金額；下方為星等分布與評論 |
-| UI-04 | 購物車與確認視窗 | 一頁式購物車：數量加減、內用或外帶（晶片按鈕，預設外帶）、取餐時間（下單後至少 15 分鐘，每 5 分鐘一格）、點數折抵、小計與總計、付款方式說明（取餐時到櫃檯付款）；送出前確認視窗列出明細；訂單備註輸入框（顯示字數，確認視窗一併列出） |
-| UI-05 | 我的訂單 | 狀態標籤、進度條、大字取餐序號、取餐時間與內用外帶、拒絕或取消原因；可取消（待接單）或評價；每筆訂單的「再點一次」依目前菜單以 `fitPicks()` 整理選項後加回購物車，略過下架或售完品項並以提示說明（FR-17） |
+| UI-04 | 購物車與確認視窗 | 一頁式購物車：數量加減、內用或外帶（晶片按鈕，預設外帶）、取餐時間（下單後至少 15 分鐘，每 5 分鐘一格）、點數折抵、小計與總計、付款方式說明（取餐時到櫃檯付款）；送出前確認視窗列出明細；訂單備註輸入框（顯示字數，確認視窗一併列出）；確認視窗提醒記得來取餐與暫停規則，暫停線上點餐時購物車上方以紅底說明原因與恢復時間，送出按鈕停用 |
+| UI-05 | 我的訂單 | 狀態標籤、進度條、大字取餐序號、取餐時間與內用外帶、拒絕、取消或未取餐的原因；可取消（待接單）或評價；每筆訂單的「再點一次」依目前菜單以 `fitPicks()` 整理選項後加回購物車，略過下架或售完品項並以提示說明（FR-17） |
 
 ### 4.3 老闆後台畫面
 
 | 編號 | 畫面 | 說明 |
 | --- | --- | --- |
-| UI-06 | 訂單看板 | 待接單、製作清單、待取餐、今日已結束；新訂單提示音與閃爍；10 分鐘內未接單顯示紅色提醒；線上訂單在顧客名稱前以標籤標示內用或外帶；線上訂單按「已取餐」先開啟收款視窗，顯示取餐號碼與應收金額，選現金或行動支付後才完成，卡片上會留下付款方式 |
-| UI-07 | 餐點、套餐與營業設定 | 餐點表單含照片上傳與選項群組編輯（群組名稱、選擇方式、選項與加價）；套餐表單顯示單點合計；設定頁含營業時間、接單開關、點數門檻、時段容量上限 |
-| UI-08 | 銷售統計 | 今日／本月／全部切換；營業額、有效訂單數、客單價、點數折抵、各分類銷售排行、線上與現場分開的單數與營業額、評價表 |
+| UI-06 | 訂單看板 | 待接單、製作清單、待取餐、今日已結束；新訂單提示音與閃爍；10 分鐘內未接單顯示紅色提醒；線上訂單在顧客名稱前以標籤標示內用或外帶；線上訂單按「已取餐」先開啟收款視窗，顯示取餐號碼與應收金額，選現金或行動支付後才完成，卡片上會留下付款方式；線上訂單過取餐時間 30 分鐘後多一個紅色「未取餐」按鈕，標記後移到今日已結束，當天可按「顧客來取餐了」補收款 |
+| UI-07 | 餐點、套餐與營業設定 | 餐點表單含照片上傳與選項群組編輯（群組名稱、選擇方式、選項與加價）；套餐表單顯示單點合計；設定頁含營業時間、接單開關、點數門檻、時段容量上限，以及「暫停線上點餐的顧客」與「恢復」按鈕 |
+| UI-08 | 銷售統計 | 今日／本月／全部切換；營業額、有效訂單數、客單價、點數折抵、各分類銷售排行、各狀態單數（含未取餐）、線上與現場分開的單數與營業額、評價表 |
 | UI-09 | 手機版介面 | 顧客頁兩欄卡片菜單、分類列與底部購物車列；後台表格改卡片、分頁列可滑動 |
-| UI-10 | 歷史報表 | 日期區間與快捷按鈕（近 7 天、近 30 天、本月、上月）；摘要數字、每日營業額長條、訂單明細表；右上角匯出 CSV |
+| UI-10 | 歷史報表 | 日期區間與快捷按鈕（近 7 天、近 30 天、本月、上月）；摘要數字與各狀態單數、每日營業額長條、訂單明細表；右上角匯出 CSV |
 | UI-11 | 今日售完 | 後台餐點列「今日售完／恢復供應」按鈕與狀態標籤、套餐「含售完餐點」；顧客菜單品名變灰、價格加刪除線並標示「今日售完」，對話框停用加入 |
 | UI-12 | 取餐時段容量 | 購物車取餐時間選單每個時間後面標示「剩 N 份」；額滿或份數不夠時顯示「08:15→08:30（額滿順延 15 分）」，確認視窗以黃底說明原選時間已滿、改成幾點、多等幾分鐘；打烊前都放不下的時間停用；訂單卡片標示「原選 HH:MM，尖峰順延」；後台設定頁新增份數上限欄位與「今日各時段已訂份數」表 |
 | UI-13 | 櫃檯 POS `/pos` | 深色頂列（時鐘、收銀員、今日現場單、老闆後台、登出），和其他頁面區分；左側分類分頁與大按鈕餐點，預設顯示全部，客製餐點跳出選項；右側「目前這一單」：內用／外帶、數量加減、備註、合計與結帳；結帳視窗：現金數字鍵盤（也可用實體鍵盤）、快速金額與找零，行動支付顯示應付金額並註明是模擬畫面；成功後大字取餐號碼與可列印收據，紙本收據上的號碼也放大；後台訂單卡以「現場內用／外帶」標籤區分 |
-| UI-14 | 今日帳單 `/bill` | 後台訂單頁與 POS「今日現場單」以新分頁開啟；螢幕上顯示和紙本同寬的 80mm 熱感紙，上方是「列印」與「回老闆後台」。紙上只用黑色文字與虛線，由上到下是帳單日期、列印時間、營業時間、列印人、營業額計算、付款方式、餐點份數與訂單明細。付款方式分成櫃檯與線上，下面用粗體列出現金合計；沒有線上訂單時只列一行。不計入營業額的訂單標示「不計」。結尾再印一次列印時間與訂單筆數。`common.js` 的 `rollPaper()` 量內容高度後設定 `@page` 的紙張長度，POS 收據也用同一個函式 |
+| UI-14 | 今日帳單 `/bill` | 後台訂單頁與 POS「今日現場單」以新分頁開啟；螢幕上顯示和紙本同寬的 80mm 熱感紙，上方是「列印」與「回老闆後台」。紙上只用黑色文字與虛線，由上到下是帳單日期、列印時間、營業時間、列印人、營業額計算、付款方式、餐點份數與訂單明細。付款方式分成櫃檯與線上，下面用粗體列出現金合計；沒有線上訂單時只列一行。不計入營業額的訂單標示「不計」，已取消與未取餐分開列出單數。結尾再印一次列印時間與訂單筆數。`common.js` 的 `rollPaper()` 量內容高度後設定 `@page` 的紙張長度，POS 收據也用同一個函式 |
 
 ### 4.4 畫面截圖
 
-以下截圖以示範資料拍攝，系統時間設為早上 07:50；UI-04、UI-05、UI-06、UI-12 的購物車與 UI-14 於 2026/12/23 重拍，其餘為 2026/12/22。示範餐點沒有上傳照片，所以顧客菜單顯示品名的第一個字，後台顯示「無照片」。截圖中的 demo 帳號僅用於本機示範，公開網站已停用 demo 登入。
+以下截圖以示範資料拍攝，全部於 2026/12/23 以目前的程式重拍。系統時間設為早上 07:50，未取餐與暫停線上點餐的四張為 09:00。示範餐點沒有上傳照片，所以顧客菜單顯示品名的第一個字，後台顯示「無照片」。截圖中的 demo 帳號僅用於本機示範，公開網站已停用 demo 登入。
 
 #### UI-01 登入與註冊
 
@@ -373,6 +386,10 @@ sequenceDiagram
 <img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-04-confirm.jpg" alt="確認訂單視窗">
 <img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-04-resend.jpg" alt="送出時斷線，提示直接再按一次不會重複下單">
 
+30 天內 3 次沒有來取餐時，購物車說明原因與恢復時間，送出按鈕停用（FR-29）。
+
+<img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-04-blocked.jpg" alt="購物車顯示線上點餐暫停到什麼時候，送出按鈕停用" width="360">
+
 #### UI-05 我的訂單
 
 手機版畫面：狀態標籤、進度條、取餐號碼、內用或外帶、訂單備註，以及「取消訂單」「評價餐點」「再點一次」按鈕；當天的訂單寫「今天」，之前的顯示日期。
@@ -389,12 +406,21 @@ sequenceDiagram
 
 <img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-06-pickup-payment.jpg" alt="線上訂單取餐收款視窗" width="360">
 
+過了取餐時間 30 分鐘，線上訂單會出現「未取餐」按鈕（第一張）。標記後當天仍可按「顧客來取餐了」補收款（第二張）。
+
+<img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-06-no-show.jpg" alt="過了取餐時間的訂單卡，出現未取餐按鈕" width="360">
+<img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-06-late-pickup.jpg" alt="已標記未取餐的訂單卡，有顧客來取餐了按鈕" width="360">
+
 #### UI-07 餐點、套餐與營業設定
 
 餐點列表顯示客製選項群組與狀態；編輯餐點時可設定選項群組名稱、選擇方式、選項與加價。
 
 <img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-07-boss-menu.jpg" alt="餐點管理列表">
 <img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-07-item-edit.jpg" alt="編輯餐點對話框">
+
+設定頁列出暫停線上點餐的顧客、恢復時間與未取餐的訂單，老闆可以提早恢復。
+
+<img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-07-blocked-customers.jpg" alt="設定頁的暫停線上點餐名單">
 
 #### UI-08 銷售統計
 
@@ -451,7 +477,7 @@ sequenceDiagram
 
 #### UI-14 今日帳單
 
-在本機拍攝，系統時間設為早上 07:59。6 張有效訂單共 $420，等於櫃檯現金 $135、櫃檯行動支付 $65、線上現金 $95、線上行動支付 $65、線上未付款 $60 相加；現金合計 $230 是櫃檯與線上的現金。待接單與已取消各 1 單標示「不計」。紙寬 80mm，長度依訂單多寡決定。
+在本機拍攝，系統時間設為早上 07:59。6 張有效訂單共 $420，等於櫃檯現金 $135、櫃檯行動支付 $65、線上現金 $95、線上行動支付 $65、線上未付款 $60 相加；現金合計 $230 是櫃檯與線上的現金。待接單、已取消與未取餐各 1 單標示「不計」。紙寬 80mm，長度依訂單多寡決定。
 
 <img src="https://raw.githubusercontent.com/AlvinHii/breakfast-ordering-system/main/docs/screenshots/ui-14-daily-bill.jpg" alt="今日帳單：帳單日期、列印時間、營業額、付款方式與訂單明細">
 
@@ -471,17 +497,17 @@ sequenceDiagram
 
 | 資料表 | 主要資料／約束 |
 |---|---|
-| users | 帳號不分大小寫唯一、角色、非負點數、加鹽雜湊或第三方身分 |
+| users | 帳號不分大小寫唯一、角色、非負點數、加鹽雜湊或第三方身分、老闆提早恢復線上點餐的時間 |
 | menu | 餐點、價格、分類、選項 JSONB、今日售完日期 |
 | combos | 套餐價格與內容 JSONB |
-| orders | 會員關聯、餐點快照、備註、金額、狀態、歷程、每日取餐號碼唯一；來源（線上／櫃檯）、內用外帶、付款方式（現場單點餐時記錄，線上單取餐時記錄）、現金收款 |
+| orders | 會員關聯、餐點快照、備註、金額、狀態、歷程、每日取餐號碼唯一；來源（線上／櫃檯）、內用外帶、付款方式（現場單點餐時記錄，線上單取餐時記錄）、現金收款、標記未取餐的時間（只能出現在已取消的訂單） |
 | ratings | 訂單／會員關聯、星等及文字，同訂單同品項不重複 |
 | sessions | 登入憑證、會員關聯及期限 |
 | settings | 營業時間、接單開關、點數門檻及取餐時段容量上限 |
 | system_state | 資料庫版本、初始化標記及編號計數 |
 | photos | 圖片二進位內容、格式、隨機名稱及建立時間 |
 
-選項、套餐內容及歷史訂單快照保留 JSONB，非所有內容均拆成獨立關聯表。歷史訂單不因現行菜單刪除而抹掉品項快照。資料庫已升級至 v5（v4 新增 settings.slot_capacity、orders.requested_time，以及櫃檯 POS 用的 orders.source、dining、pay_method、cash_received；v5 新增 orders.request_key 與唯一索引）；線上訂單的內用外帶與付款方式沿用 v4 的 dining、pay_method，不需要升級；schema.sql 是建表與升級定義，真正資料位於 Neon。
+選項、套餐內容及歷史訂單快照保留 JSONB，非所有內容均拆成獨立關聯表。歷史訂單不因現行菜單刪除而抹掉品項快照。資料庫版本為 v6（v4 新增 settings.slot_capacity、orders.requested_time，以及櫃檯 POS 用的 orders.source、dining、pay_method、cash_received；v5 新增 orders.request_key 與唯一索引；v6 新增 orders.no_show_at、users.no_show_cleared_at）；線上訂單的內用外帶與付款方式沿用 v4 的 dining、pay_method，不需要升級；schema.sql 是建表與升級定義，真正資料位於 Neon。
 
 #### 5.1.1 現行實體資料庫關係
 
@@ -524,6 +550,7 @@ erDiagram
     string salt
     string hash
     string createdAt
+    string noShowClearedAt "老闆提早恢復點餐的時間，可為空"
   }
   SESSION {
     string sid PK
@@ -581,6 +608,7 @@ erDiagram
     string requestKey "送單編號，可為空"
     string rejectReason
     string cancelReason
+    string noShowAt "標記未取餐的時間，可為空"
     bool rated
     string createdAt
   }
@@ -624,7 +652,7 @@ breakfast-ordering-system/
 ├── 安裝.bat           檢查並安裝 Node.js、執行設定、啟動
 ├── 啟動.bat           每天開啟系統並打開瀏覽器
 ├── database/          schema.sql、schema-sqlite.sql、setup.js（選擇儲存方式）、check.js、expand-menu.js
-├── test/              整合測試（資料庫版、簡單版）、語法檢查、在測試裡執行網頁程式的工具、假的登入服務與固定測試時間
+├── test/              整合測試（資料庫版、簡單版）、語法檢查、壓力測試、在測試裡執行網頁程式的工具、假的登入服務與固定測試時間
 ├── package.json       Node 版本、依賴及 npm 指令
 ├── render.yaml        雲端部署設定
 ├── .env.example       無真實密鑰的設定範例
@@ -727,7 +755,7 @@ breakfast-ordering-system/
 }
 ```
 
-取餐後另有 `payMethod`（現金或行動支付；點數全額折抵時沒有），額滿順延的訂單另有 `requestedTime`（原本選的時間），由頁面送出的訂單另有 `requestKey`（送單編號）。櫃檯 POS 的現場單欄位相同，差別如下：
+取餐後另有 `payMethod`（現金或行動支付；點數全額折抵時沒有），額滿順延的訂單另有 `requestedTime`（原本選的時間），由頁面送出的訂單另有 `requestKey`（送單編號），標記未取餐的訂單狀態為「已取消」並有 `noShowAt`（標記時間）。櫃檯 POS 的現場單欄位相同，差別如下：
 
 ```json
 {
@@ -816,7 +844,7 @@ CREATE TABLE IF NOT EXISTS photos (
 -- 額滿時段的訂單順延取餐時，requested_time 記錄顧客原本選的時間。
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS requested_time TEXT CHECK (requested_time IS NULL OR requested_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$');
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS slot_capacity INTEGER NOT NULL DEFAULT 0;
--- 櫃檯 POS 點餐：source 區分線上與現場；現場單記錄內用外帶、付款方式與現金收款金額。
+-- 櫃檯 POS 點餐：source 區分線上與現場；內用外帶與付款方式兩種訂單共用，現金收款金額只有現場單有。
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'online' CHECK (source IN ('online','pos'));
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS dining TEXT CHECK (dining IS NULL OR dining IN ('內用','外帶'));
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS pay_method TEXT CHECK (pay_method IS NULL OR pay_method IN ('現金','行動支付'));
@@ -830,6 +858,10 @@ END $$;
 -- v5：重複送單防護。request_key 是前端為每張訂單產生的編號，同一人用同一個編號再送時不會建立第二張。
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS request_key TEXT CHECK (request_key IS NULL OR request_key ~ '^[a-f0-9]{32}$');
 CREATE UNIQUE INDEX IF NOT EXISTS orders_request_key ON orders(user_id, request_key);
+
+-- v6：未取餐。狀態仍是已取消，no_show_at 是老闆標記的時間；no_show_cleared_at 是老闆提早恢復線上點餐的時間，在那之前的次數不再計算。
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS no_show_at TIMESTAMPTZ CHECK (no_show_at IS NULL OR status = '已取消');
+ALTER TABLE users ADD COLUMN IF NOT EXISTS no_show_cleared_at TIMESTAMPTZ;
 ```
 
 ## 6. 類別圖設計 (Class Diagram)
@@ -873,6 +905,10 @@ classDiagram
     +act(id, action, body)
     +pickUp(id)
     +pay(payMethod)
+    +overdue(order)
+    +noShow(id)
+    +loadBlocked()
+    +unblock(id)
     +editItem(id)
     +toggleSoldOut(id)
     +addGroupRow(group)
@@ -911,6 +947,7 @@ classDiagram
     <<JavaScript>>
     +api(path, options)
     +calcChoices(groups, picked)
+    +statusText(order)
     +rollPaper(el)
     +connectEvents(handlers)
     +toast(msg, type)
@@ -936,6 +973,9 @@ classDiagram
     +sessionUser(req)
     +startSession(res, user)
     +readProfile(request)
+    +noShows(user)
+    +pausedUntil(user)
+    +blockedReason(user)
     +PROVIDERS
   }
   class MenuModule {
@@ -950,6 +990,7 @@ classDiagram
     +resolveChoices(item, picked)
     +buildLines(raw, shop)
     +sentBefore(user, requestKey)
+    +statusOf(order)
     +slotLoad(date)
     +nextOpenTime(load, from, want, close, cap)
     +nextNumber(date)
@@ -962,6 +1003,7 @@ classDiagram
     <<NodeModule>>
     +ratingSummary()
     +salesBy(orders)
+    +countStatus(orders)
     +payKind(order)
     +refInfo(ref)
   }
@@ -1045,6 +1087,7 @@ classDiagram
     +role
     +points
     +provider
+    +noShowClearedAt
   }
   class MenuItem {
     <<entity>>
@@ -1085,6 +1128,7 @@ classDiagram
     +payMethod
     +cashReceived
     +requestKey
+    +noShowAt
   }
   class OrderLine {
     <<entity>>
@@ -1143,10 +1187,10 @@ classDiagram
 職責說明：
 
 - **Server**：唯一進入點，依 URL 找到路由，檢查登入與角色（customer／boss／任一登入者），解析 JSON 後呼叫處理函式；需要等外部服務的工作放在 `route()` 的 before，先做完再進資料庫交易；錯誤統一以 `HttpError` 回應。
-- **OrderModule**：`buildLines()` 檢查品項並以伺服器菜單計價，線上下單與櫃檯 POS 共用；`sentBefore()` 以送單編號找出已成立的訂單，避免重複建立；`resolveChoices()` 驗證選項並計算加價；`slotLoad()` 與 `nextOpenTime()` 計算時段份數與最近可取餐時間；所有狀態變更經過 `setStatus()` 以記錄歷程；`expireOrders()` 由計時器每 30 秒呼叫。
-- **StatsModule**：評分摘要、銷售排行與帳單；`payKind()` 決定一張有效訂單在帳單上屬於哪一種付款方式。
+- **OrderModule**：`buildLines()` 檢查品項並以伺服器菜單計價，線上下單與櫃檯 POS 共用；`sentBefore()` 以送單編號找出已成立的訂單，避免重複建立；`resolveChoices()` 驗證選項並計算加價；`slotLoad()` 與 `nextOpenTime()` 計算時段份數與最近可取餐時間；所有狀態變更經過 `setStatus()` 以記錄歷程；`expireOrders()` 由計時器每 30 秒呼叫；`statusOf()` 把標記未取餐的訂單和一般取消分開。
+- **StatsModule**：評分摘要、銷售排行、各狀態單數（`countStatus()`）與帳單；`payKind()` 決定一張有效訂單在帳單上屬於哪一種付款方式。
 - **MenuModule**：`readGroups()` 檢查選項群組數量、選擇方式、重複名稱與加價範圍。
-- **AuthModule**：密碼雜湊、Session、登入失敗計數與 OAuth。
+- **AuthModule**：密碼雜湊、Session、登入失敗計數與 OAuth；`noShows()` 找出顧客還算數的未取餐訂單，`pausedUntil()` 算出線上點餐暫停到什麼時候。
 - **EventHub**：維護 SSE 連線，依角色與使用者決定推播對象。
 - **DataStore**：概念性模組，對應 server.js 的 withState()、load()、save()、seed()、nextId()，不是獨立 class；save() 只標記 dirty，實際寫入由 Storage 或 SqliteStorage 執行。
 - **Storage**：實際宣告於 storage.js 的 class，管理 pg Pool、交易、資料載入與差異儲存及照片。
@@ -1190,7 +1234,7 @@ classDiagram
 
 公開網址由 Render 的 `RENDER_EXTERNAL_URL` 自動取得，HTTPS cookie 設 Secure。自訂網域另設 `BASE_URL`。
 
-自動建表升級至 v5。既有老闆若仍用公開預設 `boss1234`，正式啟動時改用 `BOSS_PASSWORD` 並清除該帳號舊 session；既有自訂密碼不會被每次部署覆寫。公開環境停用 demo/demo1234，顧客自行註冊。
+自動建表升級至 v6。資料庫比程式新時，程式會停止啟動並在 Logs 說明原因；要退回舊版時，依 `docs/CI-CD.md` 的「部署出問題時」處理。既有老闆若仍用公開預設 `boss1234`，正式啟動時改用 `BOSS_PASSWORD` 並清除該帳號舊 session；既有自訂密碼不會被每次部署覆寫。公開環境停用 demo/demo1234，顧客自行註冊。
 
 照片保存於 PostgreSQL `photos` 表，每張上限 2 MB，網址仍為 `/uploads/隨機檔名`，重新部署後可讀取。啟動時匯入本機 uploads/ 的舊照片並保留原檔；若本機有尚未匯入的照片，先在本機啟動新版完成匯入。圖片占用 Neon 配額，適合少量課程資料，日後大量圖片再考慮物件儲存。
 
@@ -1240,7 +1284,7 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
 | PostgreSQL 整合 | commit 2bd4de9；保留歷史報表、今日售完、再點一次、訂單備註 |
 | 照片保存與正式部署保護 | commit d3401aa |
 | 菜單擴充工具與 OAuth 設定說明 | commit 72f75d9；菜單擴充為 20 道單品、4 個套餐 |
-| 自動化整合測試 | `npm test` 53 項通過（6 個主測試＋47 個子測試）；資料庫版使用隔離的 PostgreSQL 測試 schema，簡單版使用暫存資料夾 |
+| 自動化整合測試 | `npm test` 60 項通過（7 個主測試＋53 個子測試）；資料庫版使用隔離的 PostgreSQL 測試 schema，簡單版使用暫存資料夾 |
 | 儲存方式（Iteration 3） | 簡單版不設定資料庫即可啟動，重啟後訂單、照片仍在；同時送出的現場單號碼不重複；請求失敗時檔案逐字不變；檔案損壞、正式環境、尚未選擇時停止啟動並說明原因；JSON 版搬進簡單版、簡單版搬進 PostgreSQL 後資料一致且原檔不變；設定指令保留其他設定，輸入錯誤不更動，不在畫面回印密碼與連線網址 |
 | 店內使用與安裝檔（Iteration 3） | 簡單版首頁轉到 POS，註冊、線上下單、第三方登入回 403；預設從區域網路位址連不到，開放平板後才連得到，沒有老闆密碼時拒絕開放；安裝檔在沒有套件的乾淨資料夾檢查：已有 Node.js、沒有 Node.js、安裝失敗、重複啟動。「沒有 Node.js」以替身程式模擬，尚未在全新的 Windows 電腦與實體平板上測試 |
 | 使用量限制（Iteration 3） | 同一來源 1 分鐘內第 601 次起回 429，畫面仍可開啟；過大的請求被拒絕；格式錯誤的網址回 400，網站繼續運作；代理伺服器後方以標頭分辨來源，店內不採用標頭 |
@@ -1255,6 +1299,9 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
 | 逾時訂單（2026/12/23） | 把測試時間往後調，取餐時間過了再按接單：回應 400 的同時，資料庫已經是已取消、點數已退回，顧客頁收到通知 |
 | 線上訂單內用外帶（2026/12/23） | 沒有選或內容不正確回 400 且不建立訂單；存進資料庫，重送同一張訂單時內容不變；購物車、確認視窗、我的訂單、後台與帳單都會顯示；舊訂單沒有這個值時不出現錯誤文字 |
 | 線上訂單付款紀錄（2026/12/23） | 沒有選付款方式回 400，訂單維持製作完成、不發點數；現金、行動支付、未付款、點數全額折抵、沒有紀錄的舊訂單各一張，帳單各項相加等於營業額；現場單的付款方式不會被改掉；簡單版接手的舊線上訂單也能收款取餐 |
+| 未取餐與暫停線上點餐（2026/12/23） | 取餐時間後 29 分鐘不能標記、30 分鐘可以；不計營業額、退回點數、時段份數不變；當天可改回已取餐，隔天不行；三次後下單回 403，滿 30 天或老闆恢復後可再下單；`shop.db` 從上一版升級後原有資料不變 |
+| 資料庫版本與退版（2026/12/23） | 資料庫比程式新時停止啟動、說明原因、不改資料；用第 5、6 版程式在本機走過升級、改版本號、退版、再升級，訂單與未取餐紀錄都保留。Render 與 Neon 沒有演練 |
+| 壓力測試（2026/12/23） | `npm run test:load` 在本機測 10、50、100、200 人：資料量小時 200 人送單最慢 135 ms；5,000 筆訂單時 50 人的中位數要 14 秒。16 個階段的訂單都沒有遺失或重複，數字與瓶頸見[測試文件](TD.md)第 6.2 節。沒有測 Render、Neon 與簡單版 |
 | 測試內容 | 帳密與角色、菜單套餐設定、照片重啟保存、今日售完、提交後 SSE、訂單點數評價、同時折抵與退款、交易回滾、服務重啟、舊檔匯入、資料庫版本升級、正式環境登入保護 |
 
 ---
@@ -1301,7 +1348,7 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
   2. WebSocket。
   3. Server-Sent Events。
 - 決策與理由(Decision and Rationale)：採用方案 3。通知只需伺服器到瀏覽器的單向傳輸；SSE 用一般 HTTP、Node.js 內建模組即可實作，瀏覽器斷線會自動重連。
-- 後果(Consequences)：每個開啟的頁面占用一條連線；伺服器每 25 秒送心跳避免被中斷。
+- 後果(Consequences)：每個開啟的頁面占用一條連線；伺服器每 25 秒送心跳避免被中斷。連線被伺服器拒絕（429 或 503）時，瀏覽器不會再自動重連。離開頁面後，瀏覽器暫存的舊頁面仍會保留連線；簡單版與本機使用 HTTP/1.1，瀏覽器對同一個網站最多開 6 條，連續切換頁面會用滿，下一頁要等很久。這兩項都還沒有改善，見[測試文件](TD.md)的 D-24、D-25。
 
 ### 議題 5：逾時未接單的處理
 
@@ -1406,7 +1453,7 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
   1. 完全依賴 Render 前方的 Cloudflare。
   2. 在程式內限制每個來源、每個帳號的使用量。
   3. 加入驗證碼服務。
-- 決策與理由(Decision and Rationale)：採用方案 2，並保留方案 1 原有的防護。註冊、待接單訂單與即時通知連線的數量只有程式自己知道，外層擋不到。方案 3 需要外部服務，也讓點餐多一個步驟。上限設得比正常使用高很多，同一個 Wi-Fi 的多位客人不會互相影響。
+- 決策與理由(Decision and Rationale)：採用方案 2，並保留方案 1 原有的防護。註冊、待接單訂單與即時通知連線的數量只有程式自己知道，外層擋不到。方案 3 需要外部服務，也讓點餐多一個步驟。同一個 Wi-Fi 的客人會算成同一個來源：實測 10 人同時使用不受影響，50 人密集操作時開始有人被擋（見測試文件 6.2）。
 - 後果(Consequences)：次數記在記憶體，重新啟動就歸零。這些限制可以擋下單一來源，擋不住很多台電腦同時發動的攻擊。
 
 ### 議題 15：網路中斷時如何避免重複下單（回應 FR-26）
@@ -1440,3 +1487,25 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
   3. 新增「已付款」狀態，收款和取餐分開記錄。
 - 決策與理由(Decision and Rationale)：採用方案 2。收到錢的時候才知道實際怎麼付，帳單才對得起來；店家只多按一下，不增加訂單狀態，也沿用既有的 `pay_method` 欄位，資料庫不必升級。
 - 後果(Consequences)：還沒取餐的線上訂單都算未付款。這項功能之前就取餐的訂單沒有紀錄，帳單另列一行，不猜測付款方式。選錯付款方式時目前不能修改；同一張訂單也不能分成現金和行動支付各付一部分。
+
+### 議題 18：沒有來取餐的訂單怎麼記錄（回應 FR-29）
+
+- 議題內容(Issue)：顧客點了餐卻沒有來，原本只能由老闆取消，看不出是誰、發生過幾次；沒有取消的話還會算進營業額。
+- 背景(Context)：訂單狀態有資料庫限制，只接受六種。PostgreSQL 可以換掉限制；SQLite 不能直接改，要重建整張訂單表，而評價又關聯到訂單。
+- 考量方案(Alternatives)：
+  1. 新增「未取餐」狀態，兩種資料庫都修改狀態限制。
+  2. 狀態沿用「已取消」，另外用 `no_show_at` 記下標記時間，畫面與報表依這個欄位分開顯示。
+  3. 取餐時間過後由系統自動標記。
+- 決策與理由(Decision and Rationale)：採用方案 2，由老闆按按鈕標記。兩種資料庫都只要新增欄位；營業額、客單價與付款統計原本就不計已取消的訂單，不必逐一修改。不採用方案 3，因為老闆忙的時候可能忘記按「已取餐」，自動標記會把付過錢的客人算成沒來。次數由訂單即時計算，不另外存計數，所以補取餐後次數會自己減少。
+- 後果(Consequences)：顯示狀態的地方都要用 `statusOf()`（伺服器）或 `statusText()`（網頁），否則會顯示成一般取消。時段份數是例外：餐點已經做了，仍然要算。次數以帳號計算，擋不住重新註冊的人。資料庫升到 v6、簡單版資料檔升到第 2 版後，舊程式不能直接使用，退版步驟見 `docs/CI-CD.md`。
+
+### 議題 19：壓力測試怎麼做才不會影響正式網站
+
+- 議題內容(Issue)：要知道人變多時系統哪裡先出問題，又不能動到 Render 上的網站和 Neon 的資料。
+- 背景(Context)：每個來源每分鐘最多 600 次請求，測試程式都在同一台電腦，很快就會被擋。訂單要先登入才能送，老闆也要同時接單，測完還要核對資料庫。
+- 考量方案(Alternatives)：
+  1. 使用現成的壓力測試工具，指定網址執行。
+  2. 自己寫測試程式，伺服器與臨時資料庫都由它啟動。
+  3. 測試時暫時關掉次數限制。
+- 決策與理由(Decision and Rationale)：採用方案 2。程式不接受網址，也拒絕連到其他電腦的資料庫，不會誤測正式網站；送單、即時通知、老闆接單和事後核對可以寫在一起，不增加套件。不採用方案 3，因為關掉限制後，測到的就不是實際上線的程式；改用不同的來源位址，並另外測一次同一個來源。
+- 後果(Consequences)：伺服器、資料庫和測試程式共用一台電腦，數字只能用來比較不同情況，不能當成 Render 的承受人數。測試找到四個瓶頸：每次請求都讀取全部訂單、時段份數變動時所有網頁同時重新讀菜單、同一個網路共用次數限制、即時通知被拒絕後不會重連。這次只記錄，尚未修改。
