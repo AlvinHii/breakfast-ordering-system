@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const net = require('node:net');
 const { databaseConfig } = require('../config');
 const { Storage } = require('../storage');
+const { openPage } = require('./page');
 const root = path.join(__dirname, '..');
 
 test('PostgreSQL migration, order lifecycle, atomicity and restart persistence', { timeout: 240000 }, async t => {
@@ -281,6 +282,23 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
       assert.match(html, /name="password"[\s\S]*<\/form>[\s\S]*<\/html>/, `${route} 仍要有完整的登入表單`);
     }
     await stop(production);
+  });
+  await t.test('the cart and the confirmation tell customers when to pay', async () => {
+    const payer = (await api('/api/register', { body: { username: 'payer', password: 'payer1234', name: '付款同學' } })).cookie;
+    await storage.pool.query(`UPDATE "${schema}".users SET points = 100 WHERE username = 'payer'`);
+    const page = await openPage('/', { url: app.url, cookie: payer });
+    assert.doesNotMatch(page.html('#cart'), /付款/, '還沒點餐時不提付款');
+    await page.run("cart.push({ type: 'item', ref: 5, qty: 1, key: 'tea', choices: { '冰塊': ['少冰'], '甜度': ['無糖'] } }); renderCart()");
+    assert.match(page.html('#totals'), /\$20[\s\S]*取餐時到櫃檯付款/);
+    await page.run('review()');
+    assert.match(page.html('#confirmBody'), /取餐時到櫃檯付款/);
+    // 點數付清就不用再付錢，不可以叫顧客到櫃檯付款
+    page.find('#ptsIn').value = '20';
+    await page.run('renderTotals(); review()');
+    for (const place of ['#totals', '#confirmBody']) {
+      assert.match(page.html(place), /不用付款/, place);
+      assert.doesNotMatch(page.html(place), /櫃檯付款/, place);
+    }
   });
   await t.test('pickup slot capacity blocks full 15-minute slots, frees cancelled portions and survives restart', async () => {
     const settings = { open: '00:00', close: '23:59', accepting: true, pointRate: 30 };

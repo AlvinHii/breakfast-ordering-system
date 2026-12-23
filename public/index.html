@@ -278,11 +278,14 @@ function renderCart() {
   $('#cartBar').classList.toggle('show', n > 0 && !cartInView && !$('#view-menu').classList.contains('hidden'));
   $('#cartBar').innerHTML = `<span>查看訂單（${n} 項）</span><span>${money(sub)}</span>`;
 }
+// 沒有線上付款，要說清楚什麼時候付錢；點數付清就不用再付
+const payNote = (total) => (total ? '取餐時到櫃檯付款' : '點數已全額折抵，不用付款');
 function usedPoints() { const v = Math.floor(Number($('#ptsIn')?.value || 0)); const max = Number($('#ptsIn')?.max || 0); return Math.max(0, Math.min(v, max)); }
 function renderTotals() {
   const sub = subtotal(), used = usedPoints(), tot = sub - used;
   $('#totals').innerHTML = `${used ? `<div class="spread muted"><span>點數折抵</span><span>−${money(used)}</span></div>` : ''}
     <div class="total"><span>合計</span><span>${money(tot)}</span></div>
+    ${cart.length ? `<p class="muted" style="margin-top:-6px">付款方式：${payNote(tot)}</p>` : ''}
     ${me && me.role === 'customer' && tot ? `<p class="muted" style="margin-top:-6px">取餐後可獲得 ${Math.floor(tot / data.shop.pointRate)} 點（每 ${data.shop.pointRate} 元 1 點）</p>` : ''}`;
 }
 function chg(i, d) { cart[i].qty += d; if (cart[i].qty <= 0) cart.splice(i, 1); else cart[i].qty = Math.min(20, cart[i].qty); renderCart(); }
@@ -298,6 +301,7 @@ function review() {
     + (pickChoice().shift
       ? `<p>預定取餐時間：<b>${esc(pickChoice().shift)}</b></p><p class="remark">你選的 ${esc(pickChoice().time)} 已經滿了，會改成 ${esc(pickChoice().shift)} 取餐，多等 ${pickChoice().wait} 分鐘。可以接受再按「確認送出」。</p>`
       : `<p>預定取餐時間：<b>${esc($('#pickSel').value)}</b></p>`)
+    + `<p>付款方式：<b>${payNote(sub - used)}</b></p>`
     + (remark.trim() ? `<p>訂單備註：${esc(remark.trim())}</p>` : '')
     + `<p class="muted">送出後需等待店家接單，接單後會產生取餐號碼並通知你。</p>`;
   $('#dlgConfirm').showModal();
