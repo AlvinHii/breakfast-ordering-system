@@ -685,6 +685,26 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     await api('/api/boss/menu/6/soldout', { cookie: boss, body: { soldOut: false } });
     for (const o of [early, late]) await api(`/api/boss/orders/${o.id}/cancel`, { cookie: boss, body: {} });
   });
+  await t.test('the boss and the customer are still alerted while their pages are in the background', async () => {
+    const waiting = (await api('/api/register', { body: { username: 'waiting', password: 'waiting1234', name: '背景同學' } })).cookie;
+    const office = await openPage('/boss', { url: app.url, cookie: boss }), phone = await openPage('/', { url: app.url, cookie: waiting });
+    for (const page of [office, phone]) {
+      await page.run("beep = () => toasts.push('提示音')");
+      await page.streams[0].accept();
+      await page.hide();
+    }
+    const order = (await api('/api/orders', { cookie: waiting, body: { ...orderBody, pickupTime: '12:00' }, status: 201 })).value;
+    for (const page of [office, phone]) await page.streams[0].receive('order', order);   // 伺服器同時通知老闆和這位顧客
+    assert.deepEqual(office.messages, ['新訂單！｜背景同學・12:00 取餐・$75', '提示音']);
+    const accepted = (await api(`/api/boss/orders/${order.id}/accept`, { cookie: boss, body: {} })).value;
+    await phone.streams[0].receive('order', accepted);
+    assert.deepEqual(phone.messages, [`店家已接單｜取餐號碼 ${accepted.number}，預計 12:00 取餐`, '提示音']);
+    for (const page of [office, phone]) {
+      await page.show();
+      assert.deepEqual(page.streams.map(s => s.readyState), [1], '切換分頁時連線不可以中斷');
+    }
+    await api(`/api/boss/orders/${order.id}/cancel`, { cookie: boss, body: {} });
+  });
   await t.test('pickup slot capacity blocks full 15-minute slots, frees cancelled portions and survives restart', async () => {
     const settings = { open: '00:00', close: '23:59', accepting: true, pointRate: 30 };
     await api('/api/boss/settings', { cookie: boss, method: 'PUT', body: { ...settings, slotCapacity: 201 }, status: 400 });

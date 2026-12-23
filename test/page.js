@@ -6,7 +6,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const folder = path.join(__dirname, '..', 'public');
 
-async function openPage(route, { url, cookie, now }) {
+// background：在背景打開（例如用 Ctrl＋點連結），還沒切過去看
+async function openPage(route, { url, cookie, now, background = false }) {
   const html = await (await fetch(url + route)).text();
   const markup = html.replace(/<script\b[\s\S]*?<\/script>/g, '');   // 程式裡的樣板文字不是畫面上的標籤
   const elements = new Map();
@@ -92,14 +93,24 @@ async function openPage(route, { url, cookie, now }) {
     }
     clock = until;
   }
-  // 整個視窗的事件：leave 離開頁面，back 按上一頁回來。瀏覽器保留原本的頁面時 persisted 是 true；
-  // 第一次打開頁面也會有 pageshow，那時是 false
-  const view = new EventTarget();
-  const turn = async (name, persisted = true) => { view.dispatchEvent(Object.assign(new Event(name), { persisted })); await settle(); };
+  // 視窗與分頁的事件，順序照 Edge 實際的情況：
+  // hide 切到別的分頁、show 切回來：只有 visibilitychange
+  // leave 離開頁面：先 pagehide，再 visibilitychange；back 按上一頁回來：先 visibilitychange，再 pageshow
+  // 瀏覽器保留原本的頁面時 persisted 是 true；第一次載入完成也會有 pageshow，那時是 false，可能等連線關閉才發生
+  const view = new EventTarget(), tab = new EventTarget();
+  let hidden = background;
+  const look = value => { if (hidden !== value) { hidden = value; tab.dispatchEvent(new Event('visibilitychange')); } };
+  const turn = (name, persisted) => view.dispatchEvent(Object.assign(new Event(name), { persisted }));
+  const hide = async () => { look(true); await settle(); }, show = async () => { look(false); await settle(); };
+  const leave = async () => { turn('pagehide', true); look(true); await settle(); };
+  const back = async (persisted = true) => { if (persisted) look(false); turn('pageshow', persisted); await settle(); };
 
   const context = vm.createContext({
     console, crypto, URL, Blob, Intl, structuredClone,
-    document: { querySelector: find, querySelectorAll: () => [], getElementById: id => find('#' + id), createElement: () => element(), addEventListener() {}, body: element(), head: element() },
+    document: {
+      querySelector: find, querySelectorAll: () => [], getElementById: id => find('#' + id), createElement: () => element(), body: element(), head: element(),
+      get hidden() { return hidden; }, addEventListener: tab.addEventListener.bind(tab), removeEventListener: tab.removeEventListener.bind(tab),
+    },
     async fetch(address, options = {}) {
       loading++;
       try { return await fetch(url + address, { ...options, headers: { ...options.headers, ...(cookie ? { Cookie: cookie } : {}) } }); }
@@ -122,6 +133,6 @@ async function openPage(route, { url, cookie, now }) {
   // 收集提示訊息，測試可以檢查顧客看到什麼
   vm.runInContext('toast = (text) => { toasts.push(text); }', Object.assign(context, { toasts: messages }));
   for (const [, code] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) await run(code);
-  return { run, find, messages, streams, wait, leave: () => turn('pagehide'), back: persisted => turn('pageshow', persisted), html: selector => find(selector).innerHTML };
+  return { run, find, messages, streams, wait, hide, show, leave, back, html: selector => find(selector).innerHTML };
 }
 module.exports = { openPage };

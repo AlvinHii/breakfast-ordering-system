@@ -244,6 +244,8 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     const refused = async () => {
       const { length } = page.streams;
       await page.streams.at(-1).refuse();
+      await page.back(false);   // 瀏覽器可能等到連線被拒絕，才說頁面第一次載入完成
+      assert.equal(page.streams.length, length, '頁面載入完成時不可以馬上重連');
       for (let seconds = 1; seconds <= 60; seconds++) {
         await page.wait(1);
         if (page.streams.length > length) return seconds;
@@ -369,6 +371,73 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     await stop(shop);
   });
 
+  await t.test('a daily bill left in the background holds no connection and catches up when shown again', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'background.db') });
+    const cookie = await login(shop);
+    const sell = async () => (await api('/api/pos/orders', { instance: shop, cookie, body: counter(), status: 201 })).value.number;
+    const page = await openPage('/bill', { url: shop.url, cookie });
+    const states = () => page.streams.map(s => s.readyState);   // 每條連線：0 正在連、1 已接上、2 已關閉
+    await page.streams[0].accept();
+    // 開了沒關的帳單分頁如果各占一條連線，占滿 6 條後，連 POS 都不能操作
+    await page.hide();
+    assert.deepEqual(states(), [2], '切到背景就要關閉');
+    const first = await sell();
+    await page.back(false);   // 第一次載入完成的事件可能這時才來
+    await page.wait(600);
+    assert.deepEqual(states(), [2], '在背景不可以自己重連');
+    await page.show();
+    assert.deepEqual(states(), [2, 0], '切回來要重新連線');
+    await page.streams[1].accept();
+    assert.ok(page.html('#bill').includes(first), '要補上在背景時的訂單');
+    // 還在等待重連時切到背景，也不可以在背景連線
+    await page.streams[1].refuse();
+    await page.hide();
+    const second = await sell();
+    await page.wait(600);
+    assert.deepEqual(states(), [2, 2], '在背景不可以自己重連');
+    await page.show();
+    await page.wait(600);
+    assert.deepEqual(states(), [2, 2, 0], '切回來只需要一條連線');
+    await page.streams[2].accept();
+    assert.ok(page.html('#bill').includes(second), '要補上在背景時的訂單');
+    // 在前景時照常即時更新
+    const third = await sell();
+    await page.streams[2].receive('order', {});
+    assert.ok(page.html('#bill').includes(third));
+    await stop(shop);
+  });
+
+  await t.test('a daily bill opened in the background connects only once it is shown', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'behind.db') });
+    const cookie = await login(shop);
+    const page = await openPage('/bill', { url: shop.url, cookie, background: true });
+    await page.back(false);
+    await page.wait(600);
+    assert.equal(page.streams.length, 0, '還沒有人看，不需要連線');
+    const { number } = (await api('/api/pos/orders', { instance: shop, cookie, body: counter(), status: 201 })).value;
+    await page.show();
+    assert.equal(page.streams.length, 1);
+    await page.streams[0].accept();
+    assert.ok(page.html('#bill').includes(number), '要補上打開之後的訂單');
+    await stop(shop);
+  });
+
+  await t.test('the boss page and the POS keep receiving orders in the background', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'listening.db') });
+    const cookie = await login(shop);
+    for (const [route, place] of [['/boss', '#lMaking'], ['/pos', '#todayList']]) {
+      const page = await openPage(route, { url: shop.url, cookie });
+      await page.streams[0].accept();
+      await page.hide();
+      const order = (await api('/api/pos/orders', { instance: shop, cookie, body: counter(), status: 201 })).value;
+      await page.streams[0].receive('order', order);
+      assert.ok(page.html(place).includes(order.number), `${route} 在背景也要收到訂單`);
+      await page.show();
+      assert.deepEqual(page.streams.map(s => s.readyState), [1], `${route} 切換分頁時連線不可以中斷`);
+    }
+    await stop(shop);
+  });
+
   await t.test('live updates closed on purpose never come back', async () => {
     const shop = await start({ DATA_FILE: path.join(scratch, 'closed.db') });
     const cookie = await login(shop);
@@ -394,6 +463,23 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
       await page.wait(600);
       assert.deepEqual(page.streams.map(s => s.readyState), [2], `${when}主動關閉，不可以再重連`);
     }
+    // 今日帳單的連線還會跟著切換分頁開關，主動關閉後同樣不可以再連。沒有登入時頁面自己不會連線，由測試開一條
+    for (const [when, act] of [['接上後', page => page.streams[0].accept()], ['等待重連', page => page.streams[0].refuse()], ['切到背景後', page => page.hide()]]) {
+      const page = await openPage('/bill', { url: shop.url });
+      await page.run('live = connectEvents({}, async () => {}, { pauseInBackground: true })');
+      await act(page);
+      await page.run('live.close()');
+      await page.hide();
+      await page.show();
+      await page.leave();
+      await page.back();
+      await page.wait(600);
+      assert.deepEqual(page.streams.map(s => s.readyState), [2], `今日帳單${when}主動關閉，不可以再重連`);
+    }
+    const behind = await openPage('/bill', { url: shop.url, background: true });
+    await behind.run('connectEvents({}, async () => {}, { pauseInBackground: true }).close()');
+    await behind.show();
+    assert.equal(behind.streams.length, 0, '在背景還沒連線就關閉，切過去也不可以連');
     await stop(shop);
   });
 

@@ -96,8 +96,9 @@ function rollPaper(el) {
 }
 
 // 即時推播連線（Server-Sent Events）。中途斷線時瀏覽器會自己重連；被伺服器拒絕（429 或 503）時
-// 瀏覽器不會再試，由這裡過幾秒再連。沒連上的時候通知不會補送，所以接上後用 reload 重新讀取資料
-function connectEvents(handlers, reload) {
+// 瀏覽器不會再試，由這裡過幾秒再連。沒連上的時候通知不會補送，所以接上後用 reload 重新讀取資料。
+// pauseInBackground 是分頁切到背景時關閉、切回來再接上，只能用在沒有提醒和提示音的頁面
+function connectEvents(handlers, reload, { pauseInBackground = false } = {}) {
   let es, timer, tries = 0, missed = false;
   function connect() {
     const source = es = new EventSource('/api/events');
@@ -122,11 +123,17 @@ function connectEvents(handlers, reload) {
   }
   // 離開頁面時關閉：瀏覽器會保留上一頁，沒關的連線會用滿每個網站 6 條的上限（HTTP/1.1），下一頁就要等很久。
   // 按上一頁回來時頁面內容都還在，重新連線就好；persisted 是 false 表示頁面剛打開，已經連過了
-  const stop = () => { clearTimeout(timer); es.close(); };
+  const stop = () => { clearTimeout(timer); es?.close(); };
   const leave = () => { missed = true; stop(); };
-  const back = (e) => { if (e.persisted) connect(); };
+  const resume = () => {
+    if (pauseInBackground && document.hidden) missed = true;   // 在背景打開的分頁，切過去看時才連
+    else if (!es || es.readyState === EventSource.CLOSED) connect();   // 按上一頁回來時 back 和 switched 都會執行，只能連一次
+  };
+  const back = (e) => { if (e.persisted) resume(); };
+  const switched = () => { if (document.hidden) leave(); else resume(); };
   addEventListener('pagehide', leave);
   addEventListener('pageshow', back);
-  connect();
-  return { close() { stop(); removeEventListener('pagehide', leave); removeEventListener('pageshow', back); } };
+  if (pauseInBackground) document.addEventListener('visibilitychange', switched);
+  resume();
+  return { close() { stop(); removeEventListener('pagehide', leave); removeEventListener('pageshow', back); document.removeEventListener('visibilitychange', switched); } };
 }

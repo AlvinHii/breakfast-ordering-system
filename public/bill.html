@@ -101,7 +101,8 @@ async function init() {
   if (!me || me.role !== 'boss') { $('#bill').innerHTML = '<p>請先用老闆帳號登入，再回來列印帳單。</p><p><a href="/boss">前往登入</a></p>'; return; }
   await load();
   $('#btnPrint').disabled = false;
-  connectEvents({ order: () => load().catch(() => {}) }, load);
+  // 每按一次「列印今日帳單」就多一個分頁，常常沒關；在背景時不占用連線，POS 才不會卡住
+  connectEvents({ order: () => load().catch(() => {}) }, load, { pauseInBackground: true });
 }
 init().catch((e) => { $('#bill').textContent = e.message; });
 </script>
