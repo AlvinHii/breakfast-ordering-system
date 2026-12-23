@@ -141,6 +141,16 @@
   </form>
 </dialog>
 
+<!-- 線上訂單取餐時收款 -->
+<dialog id="dlgPay">
+  <div class="dbody">
+    <h2 id="payTitle">取餐收款</h2>
+    <div class="total"><span>應收</span><span id="payTotal"></span></div>
+    <p class="muted">選顧客的付款方式，今日帳單會分開計算。行動支付是模擬，系統不會真的扣款。</p>
+  </div>
+  <div class="dfoot"><button class="ghost" onclick="dlgPay.close()">取消</button><button class="secondary" onclick="pay('行動支付')">行動支付</button><button onclick="pay('現金')">現金</button></div>
+</dialog>
+
 <script src="/common.js"></script>
 <script>
 let me = null, orders = [], menu = [], combos = [], settings = null, editingId = null, range = 'today', es = null, hist = null;
@@ -225,7 +235,7 @@ function orderCard(o, flashId) {
   let actions = '';
   if (o.status === '待接單') actions = `<button class="ok" onclick="act(${o.id},'accept')">接受</button><button class="danger" onclick="reject(${o.id})">拒絕</button>`;
   else if (o.status === '已接單') actions = `<button onclick="setSt(${o.id},'製作完成')">製作完成</button>`;
-  else if (o.status === '製作完成') actions = `<button class="ok" onclick="setSt(${o.id},'已取餐')">已取餐</button>`;
+  else if (o.status === '製作完成') actions = `<button class="ok" onclick="pickUp(${o.id})">已取餐</button>`;
   const cancellable = !['已拒絕', '已取消'].includes(o.status);
   return `<div class="order ${o.id === flashId ? 'flash' : ''}">
     <div class="spread">
@@ -234,7 +244,7 @@ function orderCard(o, flashId) {
     </div>
     <div style="margin:8px 0;font-size:1.02rem">${o.items.map(lineText).join('<br>')}</div>
     ${o.remark ? `<div class="remark">備註：${esc(o.remark)}</div>` : ''}
-    <div class="spread"><b>合計 ${money(o.total)}</b><span class="muted">${o.pointsUsed ? `點數折抵 ${o.pointsUsed}` : ''}</span></div>
+    <div class="spread"><b>合計 ${money(o.total)}</b><span class="muted">${[o.pointsUsed && `點數折抵 ${o.pointsUsed}`, o.source !== 'pos' && o.payMethod && `付款 ${esc(o.payMethod)}`].filter(Boolean).join('　')}</span></div>
     ${urgency(o)}
     ${o.status === '已拒絕' ? `<div class="muted">拒絕原因：${esc(o.rejectReason)}</div>` : ''}
     ${o.status === '已取消' && o.cancelReason ? `<div class="muted">${esc(o.cancelReason)}</div>` : ''}
@@ -258,6 +268,17 @@ async function act(id, a, body = {}) {
   try { const o = await api(`/api/boss/orders/${id}/${a}`, { method: 'POST', body }); upsert(o); } catch (e) { toast(e.message, 'bad'); loadOrders(); }
 }
 const setSt = (id, status) => act(id, 'status', { status });
+// 線上訂單取餐時才收款，先選付款方式；現場單已經付過，點數全額折抵的不用付
+let payId = null;
+function pickUp(id) {
+  const o = orders.find((x) => x.id === id);
+  if (o.source === 'pos' || !o.total) return setSt(id, '已取餐');
+  payId = id;
+  $('#payTitle').textContent = `${o.number} 取餐收款`;
+  $('#payTotal').textContent = money(o.total);
+  $('#dlgPay').showModal();
+}
+function pay(payMethod) { $('#dlgPay').close(); return act(payId, 'status', { status: '已取餐', payMethod }); }
 function reject(id) { const reason = prompt('拒絕原因（會顯示給顧客）', '餐點售完'); if (reason !== null) act(id, 'reject', { reason }); }
 function cancelOrder(id) { if (confirm('確定取消這筆訂單？會退回顧客使用的點數，並扣回這筆訂單得到的點數。')) act(id, 'cancel'); }
 setInterval(() => { if (me && me.role === 'boss') renderOrders(); }, 30000);   // 更新「剩幾分鐘」

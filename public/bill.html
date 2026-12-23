@@ -17,6 +17,7 @@
   .bill .r { display: flex; justify-content: space-between; gap: 2mm; }
   .bill .r > :last-child { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .bill .grand { font-size: 14pt; font-weight: 700; }
+  .bill .cash { font-weight: 700; }
   .bill .note { margin: 2mm 0 0; font-size: 9pt; }
   .bill .entry { padding: 1.5mm 0; border-top: 1px dotted #000; break-inside: avoid; }
   .bill .entry b { font-variant-numeric: tabular-nums; }
@@ -60,13 +61,16 @@ function render() {
     ${row('餐點小計', money(s.subtotal))}
     ${row('點數折抵', `${s.pointsUsed ? '−' : ''}${money(s.pointsUsed)}`)}
     ${row('營業額', money(s.revenue), 'grand')}<hr>
-    ${paid('櫃檯現金', s.cash)}${paid('櫃檯行動支付', s.mobile)}${paid('線上訂單', s.online)}
+    ${paid('櫃檯現金', s.cash)}${paid('櫃檯行動支付', s.mobile)}
+    ${s.online.orders ? `${paid('線上現金', s.onlineCash)}${paid('線上行動支付', s.onlineMobile)}${paid('線上未付款', s.onlineUnpaid)}
+    ${s.onlineUnrecorded.orders ? paid('線上未記錄付款方式', s.onlineUnrecorded) : ''}${s.onlineFree.orders ? paid('線上點數全額折抵', s.onlineFree) : ''}
+    <hr>${row('現金合計（櫃檯＋線上）', money(s.cash.revenue + s.onlineCash.revenue), 'cash')}` : paid('線上訂單', s.online)}
     <p class="note">只包含 ${clock(bill.readAt)} 以前的訂單，時間都是台北時間。${s.unpicked.orders ? `營業額裡有 ${s.unpicked.orders} 單、${money(s.unpicked.revenue)} 還沒取餐。` : ''}${left.length ? `不計入營業額：${left.join('、')}。` : ''}</p><hr>
     ${bill.items.length ? `<h2>餐點份數</h2>${bill.items.map((i) => row(esc(i.name), `${i.qty} 份　${money(i.revenue)}`)).join('')}<hr>` : ''}
     <h2>訂單明細</h2>
     ${bill.orders.length ? bill.orders.map((o) => {
       const counted = ['已接單', '製作完成', '已取餐'].includes(o.status);
-      const how = o.source === 'pos' ? `現場${esc(o.dining)}，${esc(o.payMethod)}` : `線上${esc(o.dining)}`;
+      const how = `${o.source === 'pos' ? '現場' : '線上'}${esc(o.dining)}${o.payMethod ? `，${esc(o.payMethod)}` : o.total && ['已接單', '製作完成'].includes(o.status) ? '，未付款' : ''}`;
       return `<div class="entry">${row(`<b>${clock(o.createdAt)}　${esc(o.number || '')}</b>　#${o.id}`, `<b>${counted ? money(o.total) : '不計'}</b>`)}
         <div>${how}，${esc(o.pickupTime)} 取餐，${esc(o.status)}</div>
         <div>${o.items.map(lineText).join('<br>')}</div>

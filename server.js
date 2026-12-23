@@ -699,6 +699,8 @@ route('POST', '/api/boss/orders/:id/status', (c) => {
   const to = c.body.status;
   if (to === S.READY && o.status === S.ACCEPTED) setStatus(o, S.READY);
   else if (to === S.PICKED && o.status === S.READY) {
+    // 線上訂單取餐時才付款，記下付款方式才能和收銀機對帳；現場單已經付過，點數全額折抵的不用付
+    if (o.source !== 'pos' && o.total) o.payMethod = oneOf(PAY_METHODS, c.body.payMethod, '請選擇付款方式（沒看到選項時，請重新整理頁面）');
     setStatus(o, S.PICKED);
     const u = db.users.find((x) => x.id === o.userId);
     o.pointsEarned = o.source === 'pos' ? 0 : Math.floor(o.total / db.settings.pointRate);   // 現場單沒有會員，不發點數
@@ -882,13 +884,20 @@ route('GET', '/api/boss/history', (c) => {
   };
 }, 'boss');
 
+// 每張有效訂單只歸到一類，各類加起來就等於營業額
+function payKind(o) {
+  if (o.source === 'pos') return o.payMethod === '現金' ? 'cash' : 'mobile';
+  if (o.payMethod) return o.payMethod === '現金' ? 'onlineCash' : 'onlineMobile';
+  if (!o.total) return 'onlineFree';                                   // 點數全額折抵
+  return o.status === S.PICKED ? 'onlineUnrecorded' : 'onlineUnpaid';  // 開始記錄付款方式以前就取餐的訂單
+}
 // 老闆：今日帳單，由 /bill 頁面印成紙本保存。readAt 是讀取訂單的時間，帳單只包含這之前的訂單。
 route('GET', '/api/boss/daily-bill', (c) => {
   const { date } = taipeiNow();
   const orders = db.orders.filter((o) => o.date === date).sort((a, b) => a.id - b.id);
   const sold = orders.filter((o) => ACTIVE_SALE.includes(o.status));
   const sum = (list) => ({ orders: list.length, revenue: list.reduce((s, o) => s + o.total, 0) });
-  const pos = (method) => sum(sold.filter((o) => o.source === 'pos' && o.payMethod === method));
+  const paid = (kind) => sum(sold.filter((o) => payKind(o) === kind));
   const count = (status) => orders.filter((o) => o.status === status).length;
   const items = {};
   for (const l of sold.flatMap((o) => o.items)) {
@@ -900,7 +909,9 @@ route('GET', '/api/boss/daily-bill', (c) => {
     summary: {
       ...sum(sold), portions: sold.reduce((s, o) => s + orderPortions(o.items), 0),
       subtotal: sold.reduce((s, o) => s + o.subtotal, 0), pointsUsed: sold.reduce((s, o) => s + o.pointsUsed, 0),
-      online: sum(sold.filter((o) => o.source !== 'pos')), cash: pos('現金'), mobile: pos('行動支付'),
+      cash: paid('cash'), mobile: paid('mobile'), online: sum(sold.filter((o) => o.source !== 'pos')),
+      onlineCash: paid('onlineCash'), onlineMobile: paid('onlineMobile'), onlineUnpaid: paid('onlineUnpaid'),
+      onlineUnrecorded: paid('onlineUnrecorded'), onlineFree: paid('onlineFree'),
       unpicked: sum(sold.filter((o) => o.status !== S.PICKED)),
       pending: count(S.PENDING), cancelled: count(S.CANCELLED), rejected: count(S.REJECTED),
     },

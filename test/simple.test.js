@@ -9,6 +9,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { SqliteStorage } = require('../storage-sqlite');
+const { openPage } = require('./page');
 const root = path.join(__dirname, '..');
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2uoAAAAASUVORK5CYII=', 'base64');
 
@@ -168,6 +169,13 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     const s = bill.summary;
     assert.deepEqual([s.online, s.cash, s.mobile], [{ orders: 1, revenue: 50 }, { orders: 1, revenue: 50 }, { orders: 1, revenue: 50 }]);
     assert.deepEqual(s.unpicked, { orders: 2, revenue: 100 });
+    assert.deepEqual(s.onlineUnpaid, { orders: 1, revenue: 50 });
+    // 舊的線上訂單沒有內用外帶與付款方式，畫面照常顯示
+    const screen = async (route, place) => (await openPage(route, { url: app.url, cookie: boss })).html(place);
+    for (const html of [await screen('/bill', '#bill'), await screen('/boss', '#lMaking')]) {
+      assert.match(html, /測試同學|線上/);
+      assert.doesNotMatch(html, /undefined|null/);
+    }
     assert.deepEqual([s.orders, s.portions, s.subtotal, s.pointsUsed, s.revenue], [3, 6, 150, 0, 150]);
     assert.deepEqual([s.pending, s.cancelled, s.rejected], [0, 1, 0]);
     assert.deepEqual(bill.items, [{ name: '奶茶', qty: 6, revenue: 150 }]);
@@ -176,9 +184,17 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     await stop(app);
     app = await start(overrides);   // 第二次啟動不可再匯入一次
     assert.equal((await api('/api/boss/orders', { cookie: boss })).value.length, 5);
+    const move = (body, status) => api('/api/boss/orders/1/status', { cookie: boss, body, status });
+    await move({ status: '製作完成' });
+    await move({ status: '已取餐' }, 400);
+    await move({ status: '已取餐', payMethod: '現金' });
+    const settled = (await api('/api/boss/daily-bill', { cookie: boss })).value.summary;
+    assert.deepEqual([settled.onlineCash, settled.onlineUnpaid], [{ orders: 1, revenue: 50 }, { orders: 0, revenue: 0 }]);
     await stop(app);
     assert.equal(fs.readFileSync(legacy, 'utf8'), original);
-    assert.equal((await saved(overrides.DATA_FILE)).users[1].points, 7, '會員資料保留，之後可以搬到資料庫版');
+    const kept = await saved(overrides.DATA_FILE);
+    assert.equal(kept.orders[0].payMethod, '現金');
+    assert.equal(kept.users[1].points, 8, '會員的 7 點保留，取餐再得 1 點，之後可以搬到資料庫版');
   });
 
   await t.test('bill page is served and linked from the boss page and the POS', async () => {

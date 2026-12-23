@@ -153,7 +153,7 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.equal(accepted.number, 'A01');
     await api(`/api/orders/${orderId}/cancel`, { cookie: customer, body: {}, status: 400 });
     await api(`/api/boss/orders/${orderId}/status`, { cookie: boss, body: { status: '製作完成' } });
-    await api(`/api/boss/orders/${orderId}/status`, { cookie: boss, body: { status: '已取餐' } });
+    await api(`/api/boss/orders/${orderId}/status`, { cookie: boss, body: { status: '已取餐', payMethod: '現金' } });
     assert.equal((await api('/api/me', { cookie: customer })).value.points, 2);
     await api(`/api/orders/${orderId}/rate`, { cookie: customer, body: { ratings: [{ ref: 'item:4', stars: 5, comment: '測試回饋' }] } });
     await api(`/api/orders/${orderId}/rate`, { cookie: customer, body: { ratings: [{ ref: 'item:4', stars: 4, comment: '' }] }, status: 400 });
@@ -430,6 +430,63 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
       assert.doesNotMatch(html, /內用|undefined|null/);
     }
     await api(`/api/orders/${order.id}/cancel`, { cookie: diner, body: {} });
+  });
+  await t.test('online orders record how they were paid at pickup and the daily bill adds up', async () => {
+    const buyer = (await api('/api/register', { body: { username: 'buyer', password: 'buyer1234', name: '取餐同學' } })).cookie;
+    await storage.pool.query(`UPDATE "${schema}".users SET points = 20 WHERE username = 'buyer'`);
+    const summary = async () => (await api('/api/boss/daily-bill', { cookie: boss })).value.summary;
+    const before = await summary();
+    const move = (order, body, status = 200) => api(`/api/boss/orders/${order.id}/status`, { cookie: boss, body, status });
+    const ready = async (qty, usePoints = 0) => {
+      const order = (await api('/api/orders', { cookie: buyer, body: { ...orderBody, pickupTime: '11:00', usePoints, items: [{ ...orderBody.items[0], qty }] }, status: 201 })).value;
+      await api(`/api/boss/orders/${order.id}/accept`, { cookie: boss, body: {} });
+      await move(order, { status: '製作完成' });
+      return order;
+    };
+    const [cash, mobile, unpaid, old] = [await ready(1), await ready(2), await ready(3), await ready(4)];
+    const free = (await api('/api/orders', { cookie: buyer, body: { ...orderBody, pickupTime: '11:00', usePoints: 20, items: [{ type: 'item', ref: 5, qty: 1, choices: { '冰塊': ['少冰'], '甜度': ['無糖'] } }] }, status: 201 })).value;
+    await api(`/api/boss/orders/${free.id}/accept`, { cookie: boss, body: {} });
+    await move(free, { status: '製作完成' });
+
+    // 沒選或選錯付款方式就不能完成取餐，訂單維持原狀
+    for (const payMethod of [undefined, '信用卡', ['現金']]) {
+      assert.match((await move(cash, { status: '已取餐', payMethod }, 400)).value.error, /請選擇付款方式/);
+    }
+    const saved = async order => (await storage.pool.query(`SELECT status, pay_method, points_earned FROM "${schema}".orders WHERE id = $1`, [order.id])).rows[0];
+    assert.deepEqual(await saved(cash), { status: '製作完成', pay_method: null, points_earned: 0 });
+
+    // 後台按「已取餐」：先問付款方式，選了才完成；點數付清的直接完成
+    const page = await openPage('/boss', { url: app.url, cookie: boss });
+    await page.run(`pickUp(${cash.id})`);
+    assert.equal(page.find('#dlgPay').open, true);
+    assert.equal(page.find('#payTotal').textContent, '$25');
+    assert.equal((await saved(cash)).status, '製作完成');
+    await page.run("pay('現金')");
+    assert.equal(page.find('#dlgPay').open, false);
+    assert.deepEqual(await saved(cash), { status: '已取餐', pay_method: '現金', points_earned: 0 });
+    await page.run(`pickUp(${free.id})`);
+    assert.equal(page.find('#dlgPay').open, false);
+    assert.deepEqual(await saved(free), { status: '已取餐', pay_method: null, points_earned: 0 });
+    await move(mobile, { status: '已取餐', payMethod: '行動支付' });
+    assert.deepEqual(await saved(mobile), { status: '已取餐', pay_method: '行動支付', points_earned: 1 });
+    // 現場單點餐時已經付過，取餐時不可蓋掉原本的付款方式
+    const counter = (await api('/api/pos/orders', { cookie: boss, body: { items: orderBody.items, dining: '內用', payMethod: '行動支付' }, status: 201 })).value;
+    await move(counter, { status: '製作完成' });
+    assert.equal((await move(counter, { status: '已取餐', payMethod: '現金' })).value.payMethod, '行動支付');
+    // 升級前就取餐的訂單沒有記錄付款方式
+    await storage.pool.query(`UPDATE "${schema}".orders SET status = '已取餐' WHERE id = $1`, [old.id]);
+
+    const after = await summary();
+    const added = kind => [after[kind].orders - before[kind].orders, after[kind].revenue - before[kind].revenue];
+    assert.deepEqual(['onlineCash', 'onlineMobile', 'onlineUnpaid', 'onlineUnrecorded', 'onlineFree', 'cash', 'mobile'].map(added),
+      [[1, 25], [1, 50], [1, 75], [1, 100], [1, 0], [0, 0], [1, 75]]);
+    const kinds = ['cash', 'mobile', 'onlineCash', 'onlineMobile', 'onlineUnpaid', 'onlineUnrecorded', 'onlineFree'];
+    const total = field => kinds.reduce((sum, kind) => sum + after[kind][field], 0);
+    assert.deepEqual([total('revenue'), total('orders')], [after.revenue, after.orders], '各項加總要等於營業額');
+    const paper = (await openPage('/bill', { url: app.url, cookie: boss })).html('#bill');
+    for (const text of ['線上現金', '線上行動支付', '線上未付款', '線上未記錄付款方式', '線上點數全額折抵', '線上外帶，現金', '線上外帶，未付款', `現金合計（櫃檯＋線上）</span><span>$${after.cash.revenue + after.onlineCash.revenue}<`]) assert.ok(paper.includes(text), text);
+    assert.doesNotMatch(paper, /undefined|null/);
+    await api(`/api/boss/orders/${counter.id}/cancel`, { cookie: boss, body: {} });   // 後面的測試會核對現場單的單數
   });
   await t.test('pickup slot capacity blocks full 15-minute slots, frees cancelled portions and survives restart', async () => {
     const settings = { open: '00:00', close: '23:59', accepting: true, pointRate: 30 };
