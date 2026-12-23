@@ -164,7 +164,7 @@ node server.js
 
 | 措施 | 做法 | 成效 |
 |---|---|---|
-| 自動測試 | GitHub Actions 在每個 PR 和 main 更新時，用臨時 PostgreSQL 18 執行 `npm run check` 與 `npm test` | 66 項測試全部通過；網頁裡的程式寫錯也會被擋下 |
+| 自動測試 | GitHub Actions 在每個 PR 和 main 更新時，用臨時 PostgreSQL 18 執行 `npm run check` 與 `npm test` | 70 項測試全部通過；網頁裡的程式寫錯也會被擋下 |
 | 測試通過才部署 | Render 設定為 main 的檢查通過後才部署 | 測試失敗的版本不會上線 |
 | 分支與 PR | 功能在分支開發，經 PR 合併到 main | 每次改動都有紀錄，可以還原 |
 | 提交訊息 | 以 `feat`、`fix`、`docs`、`ci` 開頭，後面寫做了什麼 | 2026/12/14 之後的提交都遵守 |
@@ -228,6 +228,7 @@ node server.js
 - 資料庫比程式新時會說明原因，並補上[部署出問題時的處理步驟](docs/CI-CD.md)。
 - 新增壓力測試指令 `npm run test:load`，結果與找到的瓶頸記錄在[測試文件](docs/TD.md)。
 - 即時通知被伺服器拒絕後會自動接上，並補上錯過的訂單；連續切換後台、POS、帳單不再卡住約 50 秒。
+- 今日帳單的分頁在背景時不占用連線，開很多個沒關，POS 也不會卡住。
 
 ## API
 
