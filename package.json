@@ -11,6 +11,7 @@
     "start": "node --disable-warning=ExperimentalWarning server.js",
     "check": "node test/check-syntax.js",
     "test": "node --test test/*.test.js",
+    "test:load": "node test/load.js",
     "db:check": "node database/check.js",
     "db:migrate": "node server.js --migrate-only"
   },
