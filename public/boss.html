@@ -229,7 +229,7 @@ function orderCard(o, flashId) {
   const cancellable = !['已拒絕', '已取消'].includes(o.status);
   return `<div class="order ${o.id === flashId ? 'flash' : ''}">
     <div class="spread">
-      <div>${o.number ? `<div class="num">${esc(o.number)}</div>` : `<b>訂單 #${o.id}</b>`}<div class="muted">${o.source === 'pos' ? `<span class="status st-accepted">現場${esc(o.dining || '')}</span> ${esc(o.payMethod || '')}` : esc(o.customerName)}・下單 ${timeOf(o.createdAt)}</div></div>
+      <div>${o.number ? `<div class="num">${esc(o.number)}</div>` : `<b>訂單 #${o.id}</b>`}<div class="muted">${o.source === 'pos' ? `<span class="status st-accepted">現場${esc(o.dining || '')}</span> ${esc(o.payMethod || '')}` : `${o.dining ? `<span class="status st-accepted">${esc(o.dining)}</span> ` : ''}${esc(o.customerName)}`}・下單 ${timeOf(o.createdAt)}</div></div>
       <div style="text-align:right"><div style="font-size:1.2rem;font-weight:800">${esc(o.pickupTime)}</div>${o.requestedTime ? `<div class="muted">原選 ${esc(o.requestedTime)}・已順延</div>` : ''}<div class="muted">${o.source === 'pos' ? '櫃檯點餐' : '取餐'}${o.date !== todayStr() ? `（${esc(o.date)}）` : ''}</div></div>
     </div>
     <div style="margin:8px 0;font-size:1.02rem">${o.items.map(lineText).join('<br>')}</div>

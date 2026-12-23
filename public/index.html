@@ -65,6 +65,7 @@
 let me = null, data = null, cart = [], myOrders = [], es = null, loginMode = 'login', rateOrder = null;
 let remark = '';             // 訂單備註，重畫購物車時保留
 const REMARK_MAX = 50;
+let dining = '外帶';          // 內用或外帶，重畫購物車時保留
 
 // ─────────── 初始化 ───────────
 async function init() {
@@ -259,6 +260,8 @@ function renderCart() {
       <div class="line"><div>${esc(x.name)}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}<div class="muted">${money(x.unit)}</div></div>
       <div class="qty"><button class="ghost" onclick="chg(${i},-1)">−</button>${c.qty}<button class="ghost" onclick="chg(${i},1)">＋</button></div></div>`; }).join('')
     : '<p class="muted">點選餐點加入訂單</p>'}
+    ${cart.length ? `<div class="field-name" id="diningLabel">用餐方式</div>
+    <div class="chips" role="radiogroup" aria-labelledby="diningLabel">${['外帶', '內用'].map((v) => `<label class="chip"><input type="radio" name="dining" value="${v}"${v === dining ? ' checked' : ''} onchange="dining = this.value"><span>${v}</span></label>`).join('')}</div>` : ''}
     <label>預定取餐時間</label>
     ${open.length ? `<select id="pickSel">${slots.map((x) => `<option value="${x.time}" ${x.none ? 'disabled' : ''} ${x.time === prevPick ? 'selected' : ''}>${slotLabel(x)}</option>`).join('')}</select>
     ${data.shop.slotCapacity ? `<div class="muted">店裡每 ${data.shop.slotMinutes} 分鐘最多做 ${data.shop.slotCapacity} 份，選到額滿的時間會自動往後排</div>` : ''}`
@@ -298,6 +301,7 @@ function review() {
   $('#confirmBody').innerHTML = cart.map((c) => { const x = lineCalc(c); return `<div class="line"><span>${esc(x.name)} x ${c.qty}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}</span><span>${money(x.unit * c.qty)}</span></div>`; }).join('')
     + (used ? `<div class="line"><span>點數折抵</span><span>−${money(used)}</span></div>` : '')
     + `<div class="total"><span>合計</span><span>${money(sub - used)}</span></div>`
+    + `<p>用餐方式：<b>${esc(dining)}</b></p>`
     + (pickChoice().shift
       ? `<p>預定取餐時間：<b>${esc(pickChoice().shift)}</b></p><p class="remark">你選的 ${esc(pickChoice().time)} 已經滿了，會改成 ${esc(pickChoice().shift)} 取餐，多等 ${pickChoice().wait} 分鐘。可以接受再按「確認送出」。</p>`
       : `<p>預定取餐時間：<b>${esc($('#pickSel').value)}</b></p>`)
@@ -312,7 +316,7 @@ $('#cOk').onclick = async () => {
   askNotifyPermission();
   try {
     const items = cart.map(({ type, ref, choices, parts, qty }) => ({ type, ref, choices, parts, qty }));
-    const o = await api('/api/orders', { method: 'POST', body: { requestKey: requestKeyFor([items, remark.trim()]), items, pickupTime: pickChoice().shift || $('#pickSel').value, requestedTime: pickChoice().shift ? pickChoice().time : undefined, usePoints: usedPoints(), remark: remark.trim() } });
+    const o = await api('/api/orders', { method: 'POST', body: { requestKey: requestKeyFor([items, dining, remark.trim()]), items, dining, pickupTime: pickChoice().shift || $('#pickSel').value, requestedTime: pickChoice().shift ? pickChoice().time : undefined, usePoints: usedPoints(), remark: remark.trim() } });
     orderSent();
     cart = []; remark = '';
     $('#dlgConfirm').close();
@@ -342,7 +346,7 @@ function renderOrders() {
     <div class="order" id="o${o.id}">
       <div class="spread">
         <div>${o.number ? `<div class="muted">取餐號碼</div><div class="num">${esc(o.number)}</div>` : `<div class="muted">訂單 #${o.id}</div>`}</div>
-        <div style="text-align:right">${statusTag(o.status)}<div class="muted">${o.date === data.shop.date ? '今天' : esc(o.date.slice(5).replace('-', '/'))} ${esc(o.pickupTime)} 取餐</div>${o.requestedTime ? `<div class="muted">原選 ${esc(o.requestedTime)}，尖峰順延</div>` : ''}</div>
+        <div style="text-align:right">${statusTag(o.status)}<div class="muted">${o.date === data.shop.date ? '今天' : esc(o.date.slice(5).replace('-', '/'))} ${esc(o.pickupTime)} 取餐${o.dining ? `・${esc(o.dining)}` : ''}</div>${o.requestedTime ? `<div class="muted">原選 ${esc(o.requestedTime)}，尖峰順延</div>` : ''}</div>
       </div>
       ${progress(o.status)}
       <div style="margin-top:8px">${o.items.map(lineText).join('<br>')}</div>

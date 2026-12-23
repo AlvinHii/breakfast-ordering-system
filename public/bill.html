@@ -66,7 +66,7 @@ function render() {
     <h2>訂單明細</h2>
     ${bill.orders.length ? bill.orders.map((o) => {
       const counted = ['已接單', '製作完成', '已取餐'].includes(o.status);
-      const how = o.source === 'pos' ? `現場${esc(o.dining)}，${esc(o.payMethod)}` : '線上';
+      const how = o.source === 'pos' ? `現場${esc(o.dining)}，${esc(o.payMethod)}` : `線上${esc(o.dining)}`;
       return `<div class="entry">${row(`<b>${clock(o.createdAt)}　${esc(o.number || '')}</b>　#${o.id}`, `<b>${counted ? money(o.total) : '不計'}</b>`)}
         <div>${how}，${esc(o.pickupTime)} 取餐，${esc(o.status)}</div>
         <div>${o.items.map(lineText).join('<br>')}</div>

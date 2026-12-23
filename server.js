@@ -27,6 +27,7 @@ const SESSION_MS = 7 * 24 * 3600 * 1000;   // 登入保留 7 天
 const MIN_LEAD = 15;                       // 取餐時間至少在下單後 15 分鐘
 const SLOT_MIN = 15;                       // 取餐時段容量以每 15 分鐘為一個時段
 const SLOT_CAP_MAX = 200;                  // 每個時段最多可設定的份數
+const DINING = ['內用', '外帶'], PAY_METHODS = ['現金', '行動支付'];   // 線上與現場共用，資料庫也只接受這些值
 const MAX_PENDING = 5;                     // 每位顧客最多同時有幾張待接單的訂單
 const MAX_STREAMS = 20;                    // 每個帳號最多同時開幾個即時通知連線
 const MAX_QUEUE = 200;                     // 排隊處理的請求上限，超過先請對方稍後再試
@@ -264,6 +265,7 @@ const int = (v, min, max, label) => {
   if (!Number.isInteger(n) || n < min || n > max) fail(400, `${label}需為 ${min}–${max} 的整數`);
   return n;
 };
+const oneOf = (list, value, message) => (list.includes(value) ? value : fail(400, message));
 const photoPath = (v) => {
   const s = String(v || '');
   if (s && !/^\/uploads\/[a-f0-9]{24}\.(png|jpg|webp|gif)$/.test(s)) fail(400, '照片路徑不正確');
@@ -528,6 +530,7 @@ route('POST', '/api/orders', (c) => {
 
   // 訂單備註（選填）：換行改成空白，最多 50 字
   const remark = str(String(c.body.remark ?? '').replace(/\s+/g, ' '), 50, '備註', { required: false });
+  const dining = oneOf(DINING, c.body.dining, '請選擇內用或外帶（沒看到選項時，請重新整理頁面）');
 
   const pmin = toMin(c.body.pickupTime);
   if (pmin === null) fail(400, '請選擇取餐時間');
@@ -562,7 +565,7 @@ route('POST', '/api/orders', (c) => {
 
   const now = new Date().toISOString();
   const o = {
-    id: nextId('order'), source: 'online', userId: c.user.id, customerName: c.user.name, items: lines, remark,
+    id: nextId('order'), source: 'online', userId: c.user.id, customerName: c.user.name, items: lines, remark, dining,
     subtotal, pointsUsed: usePoints, total: subtotal - usePoints, pointsEarned: 0,
     pickupTime: toHHMM(pmin), date: st.date, status: S.PENDING, number: null,
     rejectReason: '', rated: false, createdAt: now, history: [{ status: S.PENDING, at: now }],
@@ -628,7 +631,6 @@ route('GET', '/api/events', (c) => {
 const nextNumber = (date) => 'A' + String(db.orders.filter((x) => x.date === date && x.number).length + 1).padStart(2, '0');
 
 // 櫃檯 POS：店員幫現場顧客點餐，收款後直接成立（已接單、立即產生號碼），不需選取餐時間
-const POS_PAY = ['現金', '行動支付'], POS_DINING = ['內用', '外帶'];
 route('POST', '/api/pos/orders', (c) => {
   const requestKey = readRequestKey(c.body.requestKey);
   const sent = sentBefore(c.user, requestKey);
@@ -638,8 +640,8 @@ route('POST', '/api/pos/orders', (c) => {
   if (st.now > toMin(st.close)) fail(400, `今日已打烊（營業至 ${st.close}）`);
   const lines = buildLines(c.body.items, st);
   const remark = str(String(c.body.remark ?? '').replace(/\s+/g, ' '), 50, '備註', { required: false });
-  const dining = POS_DINING.includes(c.body.dining) ? c.body.dining : fail(400, '請選擇內用或外帶');
-  const payMethod = POS_PAY.includes(c.body.payMethod) ? c.body.payMethod : fail(400, '請選擇付款方式');
+  const dining = oneOf(DINING, c.body.dining, '請選擇內用或外帶');
+  const payMethod = oneOf(PAY_METHODS, c.body.payMethod, '請選擇付款方式');
   const total = lines.reduce((s, l) => s + l.price * l.qty, 0);
   let cashReceived;
   if (payMethod === '現金') {

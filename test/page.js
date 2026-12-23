@@ -20,7 +20,11 @@ async function openPage(route, { url, cookie, now }) {
       const attribute = name => new RegExp(`\\s${name}(?:="([^"]*)")?(?=[\\s/]|$)`).exec(tag[2]);
       const inside = tag[1] === 'select' ? source.slice(tag.index, source.indexOf('</select>', tag.index)) : '';
       const picked = /<option value="([^"]*)"[^>]*\sselected/.exec(inside) || /<option value="([^"]*)"/.exec(inside);
-      return element({ value: picked?.[1] ?? attribute('value')?.[1] ?? '', max: attribute('max')?.[1] ?? '', disabled: !!attribute('disabled'), classes: attribute('class')?.[1] ?? '' });
+      const built = element({ value: picked?.[1] ?? attribute('value')?.[1] ?? '', max: attribute('max')?.[1] ?? '', disabled: !!attribute('disabled'), classes: attribute('class')?.[1] ?? '' });
+      if (tag[1] === 'form') {   // 表單的欄位用 form.欄位名稱 取得
+        for (const [, name] of source.slice(tag.index, source.indexOf('</form>', tag.index)).matchAll(/\sname="(\w+)"/g)) built[name] = element();
+      }
+      return built;
     }
     return null;
   }
@@ -40,7 +44,7 @@ async function openPage(route, { url, cookie, now }) {
         toggle: (name, on = !names.has(name)) => { if (on) names.add(name); else names.delete(name); },
       },
       showModal() { this.open = true; }, close() { this.open = false; },
-      querySelector: () => null, querySelectorAll: () => [], getBoundingClientRect: () => ({ height: 100 }),
+      querySelector: () => element(), querySelectorAll: () => [], getBoundingClientRect: () => ({ height: 100 }),
       addEventListener: nothing, appendChild: nothing, removeChild: nothing, setAttribute: nothing, focus: nothing, scrollIntoView: nothing, remove: nothing, reset: nothing,
     };
   }

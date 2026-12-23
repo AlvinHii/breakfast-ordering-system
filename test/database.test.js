@@ -111,7 +111,7 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     const health = await api('/healthz');
     assert.equal(health.value.status, 'ok');
   });
-  const orderBody = { items: [{ type: 'item', ref: 4, qty: 3, choices: { '冰塊': ['少冰'], '甜度': ['無糖'] } }], pickupTime: '09:00', usePoints: 0, remark: '飲料分開裝' };
+  const orderBody = { items: [{ type: 'item', ref: 4, qty: 3, choices: { '冰塊': ['少冰'], '甜度': ['無糖'] } }], pickupTime: '09:00', usePoints: 0, remark: '飲料分開裝', dining: '外帶' };
   await t.test('sold-out state survives restart and blocks items and combos', async () => {
     await api('/api/boss/menu/4/soldout', { cookie: boss, body: { soldOut: true } });
     await stop(app);
@@ -397,6 +397,39 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
       assert.match(page.html(place), /不用付款/, place);
       assert.doesNotMatch(page.html(place), /櫃檯付款/, place);
     }
+  });
+  await t.test('online orders say whether to eat in or take away', async () => {
+    const diner = (await api('/api/register', { body: { username: 'diner', password: 'diner1234', name: '用餐同學' } })).cookie;
+    for (const dining of [undefined, '站著吃', ['內用']]) {
+      const refused = await api('/api/orders', { cookie: diner, body: { ...orderBody, dining }, status: 400 });
+      assert.match(refused.value.error, /請選擇內用或外帶/);
+    }
+    // 從顧客頁點餐：預設外帶；改成內用後，購物車重畫也不會跑掉
+    const page = await openPage('/', { url: app.url, cookie: diner });
+    await page.run("cart.push({ type: 'item', ref: 5, qty: 1, key: 'tea', choices: { '冰塊': ['少冰'], '甜度': ['無糖'] } }); renderCart(); review()");
+    assert.match(page.html('#cart'), /value="外帶" checked/);
+    assert.match(page.html('#confirmBody'), /用餐方式：<b>外帶/);
+    await page.run("dining = '內用'; renderCart(); review()");
+    assert.match(page.html('#cart'), /value="內用" checked/);
+    assert.match(page.html('#confirmBody'), /用餐方式：<b>內用/);
+    await page.run("$('#cOk').onclick()");
+    assert.match(page.html('#orders'), /內用/);
+    const [order] = (await api('/api/my/orders', { cookie: diner })).value;
+    const saved = async () => (await storage.pool.query(`SELECT dining FROM "${schema}".orders WHERE id = $1`, [order.id])).rows[0].dining;
+    assert.deepEqual([order.dining, await saved()], ['內用', '內用']);
+    // 老闆備餐和對帳時都看得到
+    const views = async () => {
+      const [mine, orders, bill] = [await openPage('/', { url: app.url, cookie: diner }), await openPage('/boss', { url: app.url, cookie: boss }), await openPage('/bill', { url: app.url, cookie: boss })];
+      return [mine.html('#orders'), orders.html('#lPending'), bill.html('#bill')];
+    };
+    for (const html of await views()) assert.match(html, /內用/);
+    // 以前的線上訂單沒有這個值，畫面照常顯示
+    await storage.pool.query(`UPDATE "${schema}".orders SET dining = NULL WHERE id = $1`, [order.id]);
+    for (const html of await views()) {
+      assert.match(html, new RegExp(`#${order.id}\\b`));
+      assert.doesNotMatch(html, /內用|undefined|null/);
+    }
+    await api(`/api/orders/${order.id}/cancel`, { cookie: diner, body: {} });
   });
   await t.test('pickup slot capacity blocks full 15-minute slots, frees cancelled portions and survives restart', async () => {
     const settings = { open: '00:00', close: '23:59', accepting: true, pointRate: 30 };

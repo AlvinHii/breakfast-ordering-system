@@ -83,7 +83,7 @@ button:disabled, button:disabled:hover { opacity: .45; cursor: not-allowed; tran
 input, select, textarea { font: inherit; min-height: 44px; padding: 8px 12px; border: 1.5px solid var(--color-border); border-radius: var(--radius-sm); background: #fff; color: var(--color-fg); width: 100%; transition: border-color var(--dur-fast); }
 input:focus, select:focus, textarea:focus { border-color: var(--color-yolk); outline: none; }
 textarea { resize: vertical; min-height: 72px; }
-label { display: block; font-size: .875rem; font-weight: 500; color: var(--color-muted-fg); margin: 12px 0 4px; }
+label, .field-name { display: block; font-size: .875rem; font-weight: 500; color: var(--color-muted-fg); margin: 12px 0 4px; }
 label.inline { display: flex; gap: 8px; align-items: center; color: var(--color-fg); }
 label.inline input { width: auto; min-height: 0; accent-color: var(--color-primary); }
 
