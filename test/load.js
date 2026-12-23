@@ -65,7 +65,7 @@ function fill(state, people) {
 }
 
 async function runStage(users) {
-  const schema = `load_breakfast_${crypto.randomBytes(6).toString('hex')}`;
+  const schema = `load_breakfast_${process.pid}_${crypto.randomBytes(4).toString('hex')}`;   // 程式編號讓測試分得出是哪一次執行建立的
   const storage = new Storage({ ...localDatabase(), schema });
   const closing = new AbortController();   // 結束時關掉所有即時通知連線
   let server;

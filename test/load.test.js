@@ -11,12 +11,12 @@ const run = (options, env = {}) => new Promise(resolve => {
   const child = spawn(process.execPath, [path.join(__dirname, 'load.js'), ...options], { env: { ...process.env, ...env } });
   let text = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { text += data; });
-  child.on('close', code => resolve({ code, text }));
+  child.on('close', code => resolve({ code, text, pid: child.pid }));
 });
 
 test('load test tool', async t => {
   await t.test('steps up the number of people, checks the saved orders and leaves nothing behind', async () => {
-    const { code, text } = await run(['--users=4,8', '--seconds=3', '--orders=20', '--capacity=50', '--pause=0.2']);
+    const { code, text, pid } = await run(['--users=4,8', '--seconds=3', '--orders=20', '--capacity=50', '--pause=0.2']);
     assert.equal(code, 0, text);
     for (const people of [4, 8]) for (const action of ['全部', '開啟頁面', '看菜單', '送單', '老闆操作']) {
       const cells = text.split('\n').find(line => line.startsWith(`| ${people} | ${action} |`))?.split('|').map(cell => cell.trim());
@@ -26,7 +26,7 @@ test('load test tool', async t => {
     }
     assert.equal(text.match(/核對通過/g)?.length, 2, text);
     const pool = new Pool(localDatabase());
-    const { rows } = await pool.query("SELECT nspname FROM pg_namespace WHERE nspname LIKE 'load\\_breakfast\\_%'");
+    const { rows } = await pool.query('SELECT nspname FROM pg_namespace WHERE starts_with(nspname, $1)', [`load_breakfast_${pid}_`]);
     await pool.end();
     assert.deepEqual(rows, []);
   });
