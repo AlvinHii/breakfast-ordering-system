@@ -9,6 +9,7 @@
   "scripts": {
     "setup": "node database/setup.js",
     "start": "node --disable-warning=ExperimentalWarning server.js",
+    "check": "node test/check-syntax.js",
     "test": "node --test test/*.test.js",
     "test:pooled": "node test/pooled.cjs",
     "db:check": "node database/check.js",
