@@ -242,6 +242,7 @@ node server.js
 - CI/CD：以 `main` 為目標的 PR 和推送到 `main` 的版本，會由 GitHub Actions 使用臨時 PostgreSQL 自動測試。Render 的一次性設定見 [CI/CD 操作說明](docs/CI-CD.md)。
 
 - `npm test`：資料庫版使用隔離的 PostgreSQL 測試 schema，簡單版使用暫存資料夾，測完自動清除。只測簡單版可執行 `node --test test/simple.test.js test/network.test.js`，不需要 PostgreSQL。
-- `npm run test:pooled`：使用 Neon 對應的池化網址重跑相同測試，不改寫 `.env`。
+- 測試只准連這台電腦上的 PostgreSQL；`DATABASE_URL` 指向雲端資料庫時會直接停止。
+- `npm run check`：檢查所有 JavaScript 的語法，包含網頁裡的程式。本機和 GitHub Actions 用同一個指令。
 - 照片已改存 PostgreSQL，不需要付費磁碟；`render.yaml` 提供免費 Web Service 設定。SSE 通知先以一個 Node.js 服務提供，免費方案休眠期間不會持續處理訂單。
 - 目前每次請求讀取完整資料、只寫回有變動的資料列，適合小型店家的資料量；大量訂單的分頁查詢與多台伺服器之間的通知尚未實作。

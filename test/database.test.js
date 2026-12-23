@@ -9,8 +9,8 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const net = require('node:net');
-const { databaseConfig } = require('../config');
 const { Storage } = require('../storage');
+const { localDatabase } = require('./local-database');
 const { openPage } = require('./page');
 const root = path.join(__dirname, '..');
 
@@ -20,7 +20,7 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
   const importedSchema = `${schema}_import`;
   const movedSchema = `${schema}_moved`;
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'breakfast-pg-test-'));
-  const config = { ...databaseConfig(), schema };
+  const config = { ...localDatabase(), schema };
   const storage = new Storage(config);
   const imported = new Storage({ ...config, schema: importedSchema });
   const processes = new Set();

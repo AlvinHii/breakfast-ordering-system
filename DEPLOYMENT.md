@@ -30,4 +30,4 @@ Render Free 閒置後休眠，下次訪問需等待喚醒，不保證全天候�
 
 使用已連接 GitHub 的 Render 服務。修改合併到 `main` 後，GitHub Actions 會執行測試，通過後 Render 才會自動部署。現有服務請在 Render 的 Settings 確認上表設定，詳見 [CI/CD 操作說明](docs/CI-CD.md)。
 
-執行 `npm run test:pooled` 驗證點餐、交易、照片重啟保存、版本升級及正式登入。部署後以公開網址確認 /healthz、菜單、註冊、下單與接單。
+合併前由 GitHub Actions 執行 `npm run check` 與 `npm test`，用臨時資料庫驗證點餐、交易、照片重啟保存、版本升級及正式登入；測試不連正式資料庫。部署後以公開網址確認 /healthz、菜單、註冊、下單與接單。

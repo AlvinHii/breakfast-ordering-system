@@ -22,6 +22,12 @@ function databaseConfig() {
   if (!connectionString) throw new SetupError('資料庫版需要 DATABASE_URL，請執行 npm run setup 選 2');
   return { connectionString, schema: process.env.DB_SCHEMA || 'breakfast_shop' };
 }
+// 資料庫是不是就在這台電腦上。網址後面的 host 參數會蓋過前面的主機名稱，所以有寫就不算。
+function isLocalDatabase(connectionString) {
+  if (!URL.canParse(connectionString)) return false;
+  const url = new URL(connectionString);
+  return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) && !url.searchParams.has('host');
+}
 // 不輸出原始錯誤內容：連線網址及 PostgreSQL DETAIL 可能含私人資料。
 function databaseError(error) {
   if (error instanceof SetupError) return error.message;
@@ -39,4 +45,4 @@ function databaseError(error) {
   };
   return hints[error.code] || `資料庫操作失敗（${/^[A-Z0-9_]+$/.test(error.code || '') ? error.code : '請檢查連線設定或資料格式'}）。`;
 }
-module.exports = { SetupError, storageKind, shopFile, databaseConfig, databaseError };
+module.exports = { SetupError, storageKind, shopFile, databaseConfig, databaseError, isLocalDatabase };

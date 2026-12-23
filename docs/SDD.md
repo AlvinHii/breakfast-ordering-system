@@ -1182,7 +1182,7 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
 
 修改合併到 `main` 後，GitHub Actions 先跑測試，通過後 Render 才自動部署；設定步驟與失敗時的排查方式見 `docs/CI-CD.md`。
 
-`npm run test:pooled` 驗證點餐、交易、照片重啟保存、版本升級及正式登入。
+合併前由 GitHub Actions 執行 `npm run check` 與 `npm test`，用臨時資料庫驗證點餐、交易、照片重啟保存、版本升級及正式登入；測試只准連本機資料庫。
 
 
 ### 7.2 第三方登入平台設定
