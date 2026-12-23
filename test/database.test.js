@@ -49,6 +49,11 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     await exited;
     processes.delete(instance.child);
   }
+  async function setClock(time, instance = app) {
+    const changed = once(instance.child, 'message');
+    instance.child.send({ clock: time });
+    await changed;
+  }
   async function api(route, { cookie, body, method = body === undefined ? 'GET' : 'POST', status = 200, instance = app } = {}) {
     const response = await fetch(instance.url + route, {
       method, headers: { ...(cookie ? { Cookie: cookie } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
@@ -283,6 +288,34 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
       assert.match(html, /name="password"[\s\S]*<\/form>[\s\S]*<\/html>/, `${route} 仍要有完整的登入表單`);
     }
     await stop(production);
+  });
+  await t.test('accepting an order after its pickup time cancels it at once instead of only saying so', async () => {
+    const site = await start(importedSchema);
+    const manager = (await api('/api/login', { instance: site, body: { username: 'boss', password: 'ProductionTestPassword1234' } })).cookie;   // 前面的正式環境測試換過密碼
+    const late = (await api('/api/register', { instance: site, body: { username: 'late', password: 'late1234', name: '晚到同學' } })).cookie;
+    await storage.pool.query(`UPDATE "${importedSchema}".users SET points = 10 WHERE username = 'late'`);
+    const order = (await api('/api/orders', { instance: site, cookie: late, body: { ...orderBody, pickupTime: '08:15', usePoints: 10 }, status: 201 })).value;
+    const points = async () => (await api('/api/me', { instance: site, cookie: late })).value.points;
+    assert.equal(await points(), 0);
+    await setClock('2030-01-01T00:20:00.000Z', site);
+    const controller = new AbortController();
+    const events = (await fetch(site.url + '/api/events', { headers: { Cookie: late }, signal: controller.signal })).body.getReader();
+    const answer = await api(`/api/boss/orders/${order.id}/accept`, { instance: site, cookie: manager, body: {}, status: 400 });
+    assert.match(answer.value.error, /取餐時間已經過了，系統已自動取消/);
+    // 直接查資料庫：不等每 30 秒一次的排程，回應時就已經取消並退回點數
+    const saved = (await storage.pool.query(`SELECT status, cancel_reason, number FROM "${importedSchema}".orders WHERE id = $1`, [order.id])).rows[0];
+    assert.equal(saved.status, '已取消');
+    assert.match(saved.cancel_reason, /未在取餐時間前接單/);
+    assert.equal(saved.number, null);
+    assert.equal(await points(), 10);
+    // 顧客的頁面也會收到通知
+    let message = '';
+    const deadline = setTimeout(() => controller.abort(), 5000);
+    while (!message.includes('event: order')) message += new TextDecoder().decode((await events.read()).value);
+    clearTimeout(deadline);
+    controller.abort();
+    assert.match(message, /已取消/);
+    await stop(site);
   });
   await t.test('a slow login service never blocks other requests, and failed logins create no account', async () => {
     // 假的 GitHub：每個請求要等測試放行才回應，用來模擬對方很慢。

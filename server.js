@@ -673,7 +673,8 @@ route('POST', '/api/boss/orders/:id/accept', (c) => {
   const { date, minutes } = taipeiNow();
   if (o.date < date || (o.date === date && toMin(o.pickupTime) <= minutes)) {
     expireOrders();
-    fail(400, '這筆訂單的取餐時間已經過了，系統已自動取消');
+    c.status = 400;   // 不用 fail()：它會讓整筆交易回復原狀，取消就沒有存進去
+    return { error: '這筆訂單的取餐時間已經過了，系統已自動取消' };
   }
   o.number = nextNumber(o.date);
   setStatus(o, S.ACCEPTED);
