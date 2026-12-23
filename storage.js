@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { SetupError, isLocalDatabase } = require('./config');
+const VERSION = 6;   // database/schema.sql 的版本
 
 // SQL 識別字只取自固定定義；使用者輸入一律使用 $1 等參數。
 const tables = {
@@ -78,8 +79,8 @@ class Storage {
       await client.query(`CREATE SCHEMA IF NOT EXISTS "${this.schema}"`);
       await client.query(fs.readFileSync(path.join(__dirname, 'database', 'schema.sql'), 'utf8'));
       const { rows } = await client.query("SELECT value FROM system_state WHERE key = 'schema_version'");
-      if (rows.length && ![1, 2, 3, 4, 5, 6].includes(rows[0].value)) throw new Error('資料庫版本不相容');
-      await client.query("INSERT INTO system_state(key, value) VALUES ('schema_version', '6') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value");
+      if (rows.length && !(rows[0].value >= 1 && rows[0].value <= VERSION)) throw new SetupError(`資料庫是第 ${rows[0].value} 版，這個程式只支援到第 ${VERSION} 版，所以沒有啟動。處理步驟見 docs/CI-CD.md 的「部署出問題時」。`);
+      await client.query("INSERT INTO system_state(key, value) VALUES ('schema_version', $1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [VERSION]);
     });
   }
   async load(client) {

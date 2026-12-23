@@ -250,6 +250,16 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.equal((await imported.pool.query(`SELECT slot_capacity FROM "${importedSchema}".settings`)).rows[0].slot_capacity, 0);
     await stop(upgraded);
   });
+  await t.test('refuses to start on a database from a newer version, says why and changes nothing', async () => {
+    const version = async () => (await imported.pool.query(`SELECT value FROM "${importedSchema}".system_state WHERE key = 'schema_version'`)).rows[0].value;
+    const supported = await version();
+    const set = value => imported.pool.query(`UPDATE "${importedSchema}".system_state SET value = to_jsonb($1::int) WHERE key = 'schema_version'`, [value]);
+    await set(99);
+    try {
+      await assert.rejects(start(importedSchema), new RegExp(`資料庫是第 99 版，這個程式只支援到第 ${supported} 版.*docs/CI-CD\\.md`));
+      assert.equal(await version(), 99);
+    } finally { await set(supported); }   // 後面的測試還要用這個 schema
+  });
   await t.test('production replaces public admin password, disables demo login and sends secure cookies', async () => {
     await imported.transaction(async client => {
       const previous = await imported.load(client);
@@ -474,13 +484,14 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
       if (hold) held.push(answer); else answer();
     });
     await new Promise(resolve => service.listen(0, '127.0.0.1', resolve));
-    const site = await start(importedSchema, undefined, {
-      GITHUB_CLIENT_ID: 'test', GITHUB_CLIENT_SECRET: 'test', FAKE_LOGIN_SERVICE: `http://127.0.0.1:${service.address().port}`,
-    }, ['--require', path.join(__dirname, 'login-service.cjs')]);
+    let site;
     const login = () => fetch(`${site.url}/auth/github/callback?code=c&state=s`, { headers: { Cookie: 'oauth_state=s' }, redirect: 'manual' });
     const members = async () => (await storage.pool.query(`SELECT username, provider_id FROM "${importedSchema}".users WHERE provider = 'github' ORDER BY id`)).rows;
     const until = async ready => { while (!ready()) await new Promise(resolve => setTimeout(resolve, 5)); };
     try {
+      site = await start(importedSchema, undefined, {
+        GITHUB_CLIENT_ID: 'test', GITHUB_CLIENT_SECRET: 'test', FAKE_LOGIN_SERVICE: `http://127.0.0.1:${service.address().port}`,
+      }, ['--require', path.join(__dirname, 'login-service.cjs')]);
       // 登入卡在等待對方時，菜單、登入等其他功能照常回應
       const waiting = login();
       waiting.catch(() => {});   // 前面的檢查失敗時，錯誤訊息才不會被這個請求蓋掉

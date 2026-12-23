@@ -28,9 +28,37 @@ Render 在 main 沒有檢查或有失敗檢查時不自動部署；全數通過�
 2. 合併 main 後，確認 main 對應的 CI 也通過。
 3. Render → Events／Deploys，核對部署的 commit SHA 與 main 一致，等待 Live。
 4. 開啟 `/healthz`，確認 `status` 為 `ok`，再用網站實際登入、瀏覽菜單。
-5. 測試失敗：查看 Actions 紅色步驟，修正後 push；部署失敗：查看 Render Logs，確認環境變數與資料庫連線。請勿公開完整連線字串或密鑰。
+5. 測試失敗：查看 Actions 紅色步驟，修正後 push；部署失敗：查看 Render Logs，確認環境變數與資料庫連線。要退回上一版時，見下方「部署出問題時」。請勿公開完整連線字串或密鑰。
 
 建議儲存庫管理者將 `main` 設定為必須經 PR，並要求 `PostgreSQL integration tests` 通過後才能合併。這需要管理者權限，與 Render 的部署檢查是兩個設定。
+
+## 部署出問題時
+
+先看 Render 的 Events 和 Logs，再到 Neon 的 SQL Editor 查資料庫是第幾版：
+
+```sql
+SELECT value FROM breakfast_shop.system_state WHERE key = 'schema_version';
+```
+
+1. **新版啟動失敗，資料庫版本沒變**：Render 會繼續執行上一版，網站不會中斷。修正後重新開 PR。
+2. **新版已上線但功能有錯，資料庫版本沒變**：Render → Deploys → 選上一個正常的版本 → Rollback。退版後自動部署會關閉，修好要到 Settings 重新開啟。免費方案的舊版本只保留 7 天。
+3. **資料庫版本已升級**：舊程式看到較新的資料庫會拒絕啟動，不能直接退版，優先開 PR 修正。就算新版啟動失敗、上一版還在執行，也要儘快處理，因為免費方案閒置會休眠，上一版再醒來就無法啟動。緊急時依序做：
+   1. 在 Neon 的 Branches 建立備份分支。
+   2. 把版本改回舊程式支援的版號，例如從第 6 版退回第 5 版：
+
+      ```sql
+      UPDATE breakfast_shop.system_state SET value = '5' WHERE key = 'schema_version';
+      ```
+
+   3. 照第 2 點退版。
+
+   這只適用於「只新增欄位或資料表」的升級，目前 v1 到 v6 都是。新欄位的資料會留著，之後再升級仍讀得到。
+4. **資料寫壞**：用 Neon 還原到出錯前。免費方案只能還原最近 6 小時，之後的訂單會消失；還原前的狀態會自動保留成備份分支。
+5. **最後確認**：`/healthz`、老闆登入、菜單、最新的訂單，以及 Render 顯示的 commit 和預期的版本相同。
+
+第 6 版起，程式比資料庫舊時會在 Logs 說明原因；第 5 版以前的程式只會顯示「資料庫操作失敗（請檢查連線設定或資料格式）」。
+
+第 3 點的資料庫步驟在本機用第 5、6 版的程式實際走過一次。Render 和 Neon 的操作依官方文件整理，沒有在正式環境演練過。參考：[Render 退版](https://render.com/docs/rollbacks)、[Neon 還原期限](https://neon.com/docs/postgres/backup-restore/history-window)、[Neon 還原分支](https://neon.com/docs/postgres/backup-restore/branch-restore)。
 
 ## 報告說明
 
