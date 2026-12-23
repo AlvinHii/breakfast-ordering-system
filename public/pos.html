@@ -245,7 +245,7 @@ async function init() {
   connectEvents({
     menu: () => loadMenu(),
     order: (o) => { const i = orders.findIndex((x) => x.id === o.id); if (i < 0) orders.push(o); else orders[i] = o; renderToday(); },
-  });
+  }, async () => { await loadMenu(); await loadOrders(); });
 }
 $('#loginBox').onsubmit = async (e) => {
   e.preventDefault();

@@ -101,7 +101,7 @@ async function init() {
   if (!me || me.role !== 'boss') { $('#bill').innerHTML = '<p>請先用老闆帳號登入，再回來列印帳單。</p><p><a href="/boss">前往登入</a></p>'; return; }
   await load();
   $('#btnPrint').disabled = false;
-  connectEvents({ order: () => load().catch(() => {}) });
+  connectEvents({ order: () => load().catch(() => {}) }, load);
 }
 init().catch((e) => { $('#bill').textContent = e.message; });
 </script>

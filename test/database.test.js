@@ -643,6 +643,34 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     assert.doesNotMatch(paper, /undefined|null/);
     await api(`/api/boss/orders/${counter.id}/cancel`, { cookie: boss, body: {} });   // 後面的測試會核對現場單的單數
   });
+  await t.test('changes missed while live updates were off still alert the boss and the customer', async () => {
+    const watcher = (await api('/api/register', { body: { username: 'watcher', password: 'watcher1234', name: '等餐同學' } })).cookie;
+    const order = async pickupTime => (await api('/api/orders', { cookie: watcher, body: { ...orderBody, pickupTime }, status: 201 })).value;
+    const early = await order('12:00');   // 打開後台之前就有的訂單
+    const office = await openPage('/boss', { url: app.url, cookie: boss }), phone = await openPage('/', { url: app.url, cookie: watcher });
+    for (const page of [office, phone]) { await page.streams[0].accept(); await page.streams[0].refuse(); }
+    const late = await order('12:30');
+    const accepted = (await api(`/api/boss/orders/${early.id}/accept`, { cookie: boss, body: {} })).value;
+    await api('/api/boss/menu/6/soldout', { cookie: boss, body: { soldOut: true } });
+    await storage.pool.query(`UPDATE "${schema}".users SET points = 33 WHERE username = 'watcher'`);
+    assert.deepEqual([office.messages, phone.messages], [[], []]);
+    for (const page of [office, phone]) { await page.wait(60); await page.streams.at(-1).accept(); }
+    // 後台：只提醒中斷期間的新訂單，原本就在的不用
+    assert.deepEqual(office.messages, ['新訂單！｜等餐同學・12:30 取餐・$75']);
+    assert.ok(office.html('#lPending').includes(`訂單 #${late.id}`));
+    assert.ok(office.html('#lMaking').includes(accepted.number));
+    // 顧客：接單通知、菜單和點數都要補上
+    assert.deepEqual(phone.messages, [`店家已接單｜取餐號碼 ${accepted.number}，預計 12:00 取餐`]);
+    assert.match(phone.html('#orders'), /已接單・製作中/);
+    assert.match(phone.html('#menu'), /今日售完/);
+    assert.match(phone.html('#userbox'), /點數 33/);
+    // 補上之後同一件事不再提醒第二次
+    await office.streams.at(-1).receive('order', late);
+    await phone.streams.at(-1).receive('order', accepted);
+    assert.deepEqual([office.messages.length, phone.messages.length], [1, 1]);
+    await api('/api/boss/menu/6/soldout', { cookie: boss, body: { soldOut: false } });
+    for (const o of [early, late]) await api(`/api/boss/orders/${o.id}/cancel`, { cookie: boss, body: {} });
+  });
   await t.test('pickup slot capacity blocks full 15-minute slots, frees cancelled portions and survives restart', async () => {
     const settings = { open: '00:00', close: '23:59', accepting: true, pointRate: 30 };
     await api('/api/boss/settings', { cookie: boss, method: 'PUT', body: { ...settings, slotCapacity: 201 }, status: 400 });

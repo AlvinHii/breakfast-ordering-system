@@ -237,6 +237,101 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     await stop(app);
   });
 
+  await t.test('a page refused live updates tries again later, waiting longer each time', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'refused.db') });
+    const page = await openPage('/boss', { url: shop.url, cookie: await login(shop) });
+    // 被伺服器拒絕（429 或 503）後，過幾秒才會再連
+    const refused = async () => {
+      const { length } = page.streams;
+      await page.streams.at(-1).refuse();
+      for (let seconds = 1; seconds <= 60; seconds++) {
+        await page.wait(1);
+        if (page.streams.length > length) return seconds;
+      }
+      assert.fail('等了一分鐘都沒有重連');
+    };
+    const waits = [];
+    for (let i = 0; i < 6; i++) waits.push(await refused());
+    assert.ok(waits[0] > 1 && waits[0] <= 10, `過幾秒就要再試：${waits}`);
+    assert.ok(waits[0] < waits[1] && waits[1] < waits[2], `間隔要逐次拉長：${waits}`);
+    // 接上後重新計算；很多人同時被拒絕時，再連的時間要錯開
+    const next = async random => {
+      await page.streams.at(-1).accept();
+      await page.run(`Math.random = () => ${random}`);
+      return refused();
+    };
+    const [early, late] = [await next(0), await next(0.9)];
+    assert.ok(early < late && late <= 10, `${early} 秒、${late} 秒`);
+    await stop(shop);
+  });
+
+  await t.test('every page catches up on what it missed once live updates are back', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'missed.db') });
+    const cookie = await login(shop);
+    const sell = async () => (await api('/api/pos/orders', { instance: shop, cookie, body: counter(), status: 201 })).value.number;
+    const soldOut = value => api('/api/boss/menu/6/soldout', { instance: shop, cookie, body: { soldOut: value } });
+    for (const [route, place, menu] of [['/boss', '#lMaking', '#menuTable'], ['/pos', '#todayList', '#pgrid'], ['/bill', '#bill']]) {
+      const page = await openPage(route, { url: shop.url, cookie, now: '2030-01-01T00:00:00.000Z' });
+      const stream = () => page.streams.at(-1), shows = number => page.html(place).includes(number);
+      await stream().accept();
+      await stream().refuse();
+      const refused = await sell();
+      await soldOut(true);
+      await page.wait(60);
+      await stream().accept();
+      assert.ok(shows(refused), `${route} 被拒絕後重新接上，要補上這段時間的訂單`);
+      if (menu) assert.match(page.html(menu), /今日售完<\/span>/, `${route} 的菜單也要更新`);
+      await soldOut(false);
+      // 中途斷線時瀏覽器會自己重連，同樣要補上
+      const { length } = page.streams;
+      await stream().drop();
+      const dropped = await sell();
+      await page.wait(60);
+      assert.equal(page.streams.length, length, '瀏覽器會自己重連時，不可以再多開一條');
+      await stream().accept();
+      assert.ok(shows(dropped), `${route} 斷線後重新接上，要補上這段時間的訂單`);
+      // 接上了但資料讀不到（伺服器還在忙）：不可以停在舊資料，過幾秒再試一次
+      await stream().drop();
+      const unread = await sell();
+      await page.run("network = fetch; fetch = async () => { throw new TypeError('連不上') }");
+      await stream().accept();
+      assert.ok(!shows(unread), route);
+      await page.run('fetch = network');
+      await page.wait(60);
+      await stream().accept();
+      assert.ok(shows(unread), `${route} 讀取失敗後要再試一次`);
+    }
+    await stop(shop);
+  });
+
+  await t.test('catching up loses neither new notices nor unsaved settings', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'catch-up.db') });
+    const cookie = await login(shop), page = await openPage('/boss', { url: shop.url, cookie });
+    const again = async () => { await page.streams[0].drop(); await page.streams[0].accept(); };
+    await page.streams[0].accept();
+    // 老闆改到一半的設定還沒儲存：店裡的設定沒有變，就不動表單
+    await page.run("$('#setForm').slotCapacity.value = '7'");
+    await again();
+    assert.equal(await page.run("$('#setForm').slotCapacity.value"), '7');
+    // 別台裝置改了設定，才換成新的
+    const settings = (await api('/api/boss/settings', { instance: shop, cookie })).value;
+    await api('/api/boss/settings', { instance: shop, cookie, method: 'PUT', body: { ...settings, slotCapacity: 12 } });
+    await again();
+    assert.equal(await page.run("$('#setForm').slotCapacity.value"), 12);
+    // 資料讀到一半又來了一張新訂單：先讀到的資料裡沒有它，不可以把它蓋掉
+    await page.run(`network = fetch; fetch = async (address, options) => {
+      const response = await network(address, options);
+      if (address === '/api/boss/orders') await new Promise(done => { release = done; });
+      return response;
+    }`);
+    await again();
+    const order = (await api('/api/pos/orders', { instance: shop, cookie, body: counter(), status: 201 })).value;
+    await page.streams[0].receive('order', order);
+    await page.run('release()');
+    assert.ok(page.html('#lMaking').includes(order.number));
+    await stop(shop);
+  });
+
   await t.test('menu expansion adds the full sample menu', async () => {
     const file = path.join(scratch, 'menu.db');
     const expand = (...args) => {

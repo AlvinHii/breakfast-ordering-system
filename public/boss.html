@@ -174,18 +174,12 @@ async function init() {
   show('orders');
   es = connectEvents({
     order: (o) => {
-      const i = orders.findIndex((x) => x.id === o.id);
-      const isNew = i < 0;
-      if (isNew) orders.push(o); else orders[i] = o;
-      renderOrders(isNew && o.status === '待接單' ? o.id : null);
-      if (isNew && o.status === '待接單') {
-        notify('新訂單！', `${o.customerName}・${o.pickupTime} 取餐・${money(o.total)}`, '');
-        document.title = '（新訂單）北寧路早餐店｜老闆後台';
-        setTimeout(() => (document.title = '北寧路早餐店｜老闆後台'), 6000);
-      }
+      const fresh = isNew(o);
+      upsert(o, fresh ? o.id : null);
+      if (fresh) announce(o);
     },
     menu: () => { loadMenu(); loadSettings(); },
-  });
+  }, async () => { await Promise.all([loadMenu(), loadSettings(true)]); await loadOrders(); });
 }
 
 $('#loginBox').onsubmit = async (e) => {
@@ -207,7 +201,19 @@ function show(t) {
 $$('#nav button').forEach((b) => (b.onclick = () => show(b.dataset.tab)));
 
 // ─────────── 訂單 ───────────
-async function loadOrders() { orders = await api('/api/boss/orders'); renderOrders(); }
+const isNew = (o) => o.status === '待接單' && !orders.some((x) => x.id === o.id);
+function announce(o) {
+  notify('新訂單！', `${o.customerName}・${o.pickupTime} 取餐・${money(o.total)}`, '');
+  document.title = '（新訂單）北寧路早餐店｜老闆後台';
+  setTimeout(() => (document.title = '北寧路早餐店｜老闆後台'), 6000);
+}
+async function loadOrders() {
+  const latest = await api('/api/boss/orders');
+  const missed = es ? latest.filter(isNew) : [];   // 斷線期間的新訂單也要提醒；剛打開頁面時（es 還沒有值）原本就有的不用
+  orders = latest;
+  renderOrders(missed.at(-1)?.id);
+  missed.forEach(announce);
+}
 // 今日各取餐時段已訂份數（設定頁顯示，訂單一有變動就重算）
 function renderSlotLoad() {
   const box = $('#slotPanel');
@@ -295,7 +301,7 @@ function noShow(id) {
 function reject(id) { const reason = prompt('拒絕原因（會顯示給顧客）', '餐點售完'); if (reason !== null) act(id, 'reject', { reason }); }
 function cancelOrder(id) { if (confirm('確定取消這筆訂單？會退回顧客使用的點數，並扣回這筆訂單得到的點數。')) act(id, 'cancel'); }
 setInterval(() => { if (me && me.role === 'boss') renderOrders(); }, 30000);   // 更新「剩幾分鐘」
-function upsert(o) { const i = orders.findIndex((x) => x.id === o.id); if (i < 0) orders.push(o); else orders[i] = o; renderOrders(); }
+function upsert(o, flashId) { const i = orders.findIndex((x) => x.id === o.id); if (i < 0) orders.push(o); else orders[i] = o; renderOrders(flashId); }
 
 // ─────────── 照片（先在瀏覽器縮圖，再上傳） ───────────
 function shrink(file, max = 900) {
@@ -527,8 +533,10 @@ $('#histCsv').onclick = () => {
 };
 
 // ─────────── 設定 ───────────
-async function loadSettings() {
+async function loadSettings(keep = false) {
+  const old = JSON.stringify(settings);
   settings = await api('/api/boss/settings');
+  if (keep && JSON.stringify(settings) === old) return;   // 重新連線時設定沒有變，就不動表單，老闆可能正在改
   const f = $('#setForm');
   f.open.value = settings.open; f.close.value = settings.close; f.accepting.checked = settings.accepting; f.pointRate.value = settings.pointRate; f.slotCapacity.value = settings.slotCapacity ?? 0;
   $('#quickAccept').checked = settings.accepting;

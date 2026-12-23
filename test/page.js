@@ -55,6 +55,47 @@ async function openPage(route, { url, cookie, now }) {
     return elements.get(id) || null;
   };
   const messages = [];
+
+  // 假的即時通知連線，由測試決定發生什麼事：accept 接上、refuse 被伺服器拒絕（瀏覽器不會再連）、
+  // drop 中途斷線（瀏覽器會用同一條自己重連）、receive 收到通知
+  const streams = [];
+  class EventSource extends EventTarget {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSED = 2;
+    readyState = EventSource.CONNECTING;
+    constructor() { super(); streams.push(this); }
+    close() { this.readyState = EventSource.CLOSED; }
+    async happen(event, readyState = this.readyState) {
+      if (this.readyState === EventSource.CLOSED) throw new Error('這條連線已經關閉，瀏覽器不會再送出事件');
+      this.readyState = readyState;
+      this.dispatchEvent(event);
+      await settle();
+    }
+    accept() { return this.happen(new Event('open'), EventSource.OPEN); }
+    refuse() { return this.happen(new Event('error'), EventSource.CLOSED); }
+    drop() { return this.happen(new Event('error'), EventSource.CONNECTING); }
+    receive(name, data) { return this.happen(new MessageEvent(name, { data: JSON.stringify(data) })); }
+  }
+  // 網頁的計時器不會自己跑，由測試用 wait(秒數) 讓時間往前走
+  const timers = new Map();
+  let clock = 0, lastTimer = 0;
+  async function wait(seconds) {
+    const until = clock + seconds * 1000;
+    for (;;) {
+      const [id, next] = [...timers].filter(([, timer]) => timer.at <= until).sort(([, a], [, b]) => a.at - b.at)[0] ?? [];
+      if (!next) break;
+      timers.delete(id);
+      clock = next.at;
+      next.action();
+      await settle();
+    }
+    clock = until;
+  }
+  // 整個視窗的事件；離開頁面、按上一頁回來時，瀏覽器保留原本的頁面（persisted）
+  const view = new EventTarget();
+  const turn = async name => { view.dispatchEvent(Object.assign(new Event(name), { persisted: true })); await settle(); };
+
   const context = vm.createContext({
     console, crypto, URL, Blob, Intl, structuredClone,
     document: { querySelector: find, querySelectorAll: () => [], getElementById: id => find('#' + id), createElement: () => element(), addEventListener() {}, body: element(), head: element() },
@@ -63,10 +104,11 @@ async function openPage(route, { url, cookie, now }) {
       try { return await fetch(url + address, { ...options, headers: { ...options.headers, ...(cookie ? { Cookie: cookie } : {}) } }); }
       finally { setImmediate(() => { loading--; }); }
     },
-    EventSource: class { addEventListener() {} close() {} },
+    EventSource,
     IntersectionObserver: class { observe() {} },
-    location: { reload() {} }, addEventListener() {}, matchMedia: () => ({ matches: false }), CSS: { escape: text => text },
-    setInterval() {}, setTimeout() {}, confirm: message => { messages.push(message); return true; }, prompt: (_, text) => text, print() {},
+    location: { reload() {} }, addEventListener: view.addEventListener.bind(view), removeEventListener: view.removeEventListener.bind(view), matchMedia: () => ({ matches: false }), CSS: { escape: text => text },
+    setInterval() {}, setTimeout(action, ms = 0) { timers.set(++lastTimer, { action, at: clock + ms }); return lastTimer; }, clearTimeout(id) { timers.delete(id); },
+    confirm: message => { messages.push(message); return true; }, prompt: (_, text) => text, print() {},
   });
   context.window = context;
   if (now) vm.runInContext(`Date = class extends Date { constructor(...a) { super(...(a.length ? a : [${JSON.stringify(now)}])); } static now() { return new Date().getTime(); } };`, context);
@@ -79,6 +121,6 @@ async function openPage(route, { url, cookie, now }) {
   // 收集提示訊息，測試可以檢查顧客看到什麼
   vm.runInContext('toast = (text) => { toasts.push(text); }', Object.assign(context, { toasts: messages }));
   for (const [, code] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) await run(code);
-  return { run, find, messages, html: selector => find(selector).innerHTML };
+  return { run, find, messages, streams, wait, leave: () => turn('pagehide'), back: () => turn('pageshow'), html: selector => find(selector).innerHTML };
 }
 module.exports = { openPage };

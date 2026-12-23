@@ -95,9 +95,31 @@ function rollPaper(el) {
   style.textContent = `@page { size: 80mm ${mm}mm; margin: 0; }`;
 }
 
-// 即時推播連線（Server-Sent Events），斷線會自動重連
-function connectEvents(handlers) {
-  const es = new EventSource('/api/events');
-  for (const [ev, fn] of Object.entries(handlers)) es.addEventListener(ev, (e) => fn(JSON.parse(e.data)));
-  return es;
+// 即時推播連線（Server-Sent Events）。中途斷線時瀏覽器會自己重連；被伺服器拒絕（429 或 503）時
+// 瀏覽器不會再試，由這裡過幾秒再連。沒連上的時候通知不會補送，所以接上後用 reload 重新讀取資料
+function connectEvents(handlers, reload) {
+  let es, timer, tries = 0, missed = false;
+  function connect() {
+    const source = es = new EventSource('/api/events');
+    let ready;   // 重新讀取完才處理新的通知，才不會被較早讀到的資料蓋掉
+    for (const [ev, fn] of Object.entries(handlers)) source.addEventListener(ev, async (e) => { await ready; fn(JSON.parse(e.data)); });
+    source.addEventListener('open', () => {
+      if (!missed) return;
+      missed = false;
+      ready = reload().then(() => { tries = 0; }, () => {
+        if (source.readyState !== EventSource.CLOSED) { source.close(); retry(); }   // 讀不到資料也當作沒接上
+      });
+    });
+    source.addEventListener('error', () => {
+      missed = true;
+      if (source.readyState === EventSource.CLOSED) retry();
+    });
+  }
+  // 第一次等 3～6 秒，之後每次加倍，最多 30～60 秒；時間有一點隨機，大家才不會同時重連
+  function retry() {
+    missed = true;
+    timer = setTimeout(connect, Math.min(30, 3 * 2 ** tries++) * 1000 * (1 + Math.random()));
+  }
+  connect();
+  return { close() { clearTimeout(timer); es.close(); } };
 }

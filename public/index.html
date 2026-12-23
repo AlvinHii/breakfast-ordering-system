@@ -333,7 +333,24 @@ $('#cOk').onclick = async () => {
 };
 
 // ─────────── 我的訂單 ───────────
-async function loadOrders() { if (me && me.role === 'customer') { myOrders = await api('/api/my/orders'); renderOrders(); } }
+// 訂單狀態和畫面上的不同時通知顧客
+function announce(o) {
+  const old = myOrders.find((x) => x.id === o.id);
+  if (!old || old.status === o.status) return;
+  if (o.status === '已接單') notify('店家已接單', `取餐號碼 ${o.number}，預計 ${o.pickupTime} 取餐`);
+  else if (o.status === '製作完成') notify('餐點完成，請取餐', `取餐號碼 ${o.number}`);
+  else if (o.status === '已拒絕') notify('訂單被拒絕', o.rejectReason, 'bad');
+  else if (o.noShowAt) notify('訂單標記為未取餐', `取餐號碼 ${o.number}，${o.cancelReason}`, 'bad');
+  else if (o.status === '已取消' && o.cancelReason) notify('訂單已自動取消', o.cancelReason, 'bad');
+  else if (o.status === '已取消' && old.status !== '待接單') notify('店家已取消訂單', `訂單 #${o.id}`, 'bad');
+}
+async function loadOrders() {
+  if (!me || me.role !== 'customer') return;
+  const latest = await api('/api/my/orders');
+  latest.forEach(announce);
+  myOrders = latest;
+  renderOrders();
+}
 function progress(s) {
   const steps = ['待接單', '已接單', '製作完成', '已取餐'];
   const i = steps.indexOf(s);
@@ -475,21 +492,17 @@ function afterLogin(fresh) {
   if (es) es.close();
   es = connectEvents({
     order: (o) => {
-      const old = myOrders.find((x) => x.id === o.id);
-      if (old && old.status !== o.status) {
-        if (o.status === '已接單') notify('店家已接單', `取餐號碼 ${o.number}，預計 ${o.pickupTime} 取餐`);
-        else if (o.status === '製作完成') notify('餐點完成，請取餐', `取餐號碼 ${o.number}`);
-        else if (o.status === '已拒絕') notify('訂單被拒絕', o.rejectReason, 'bad');
-        else if (o.noShowAt) notify('訂單標記為未取餐', `取餐號碼 ${o.number}，${o.cancelReason}`, 'bad');
-        else if (o.status === '已取消' && o.cancelReason) notify('訂單已自動取消', o.cancelReason, 'bad');
-        else if (o.status === '已取消' && old.status !== '待接單') notify('店家已取消訂單', `訂單 #${o.id}`, 'bad');
-      }
+      announce(o);
       const i = myOrders.findIndex((x) => x.id === o.id);
       if (i >= 0) myOrders[i] = o; else myOrders.unshift(o);
       renderOrders();
     },
     me: (u) => { me = u; renderUser(); renderCart(); },
     menu: () => loadMenu().then(renderCart),
+  }, async () => {
+    me = await api('/api/me');
+    await loadMenu(); await loadOrders();
+    renderUser(); renderCart();
   });
 }
 
