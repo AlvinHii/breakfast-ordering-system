@@ -16,8 +16,9 @@ const run = (options, env = {}) => new Promise(resolve => {
 
 test('load test tool', async t => {
   await t.test('steps up the number of people, checks the saved orders and leaves nothing behind', async () => {
-    const { code, text, pid } = await run(['--users=4,8', '--seconds=3', '--orders=20', '--capacity=50', '--pause=0.2']);
+    const { code, text, pid } = await run(['--users=4,8', '--seconds=3', '--orders=20', '--capacity=50', '--today=2030-01-31', '--pause=0.2']);
     assert.equal(code, 0, text);
+    assert.match(text, /日期 2030-01-31/);   // 核對時只看這一天的訂單，所以伺服器的時間也要跟著換才會通過
     for (const people of [4, 8]) for (const action of ['全部', '開啟頁面', '看菜單', '送單', '老闆操作']) {
       const cells = text.split('\n').find(line => line.startsWith(`| ${people} | ${action} |`))?.split('|').map(cell => cell.trim());
       assert.ok(cells, `${people} 人的「${action}」沒有列出\n${text}`);
@@ -29,6 +30,12 @@ test('load test tool', async t => {
     const { rows } = await pool.query('SELECT nspname FROM pg_namespace WHERE starts_with(nspname, $1)', [`load_breakfast_${pid}_`]);
     await pool.end();
     assert.deepEqual(rows, []);
+  });
+  await t.test('rejects options it cannot use', async () => {
+    for (const option of ['--users=0', '--orders=1.5', '--today=2030-02-31', '--today=tomorrow']) {
+      const { code, text } = await run([option]);
+      assert.deepEqual([code, text.includes('選項要填數字')], [1, true], `${option}\n${text}`);
+    }
   });
   await t.test('never touches a database on another computer', async () => {
     const { code, text } = await run(['--users=1', '--seconds=1'], { DATABASE_URL: 'postgresql://someone@ep-shop.example.neon.tech/shop' });

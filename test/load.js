@@ -21,6 +21,7 @@ const { values: options } = parseArgs({ options: {
   seconds: { type: 'string', default: '30' },            // 每個階段幾秒
   orders: { type: 'string', default: '0' },              // 開始前資料庫裡已經有幾筆舊訂單
   capacity: { type: 'string', default: '0' },            // 時段容量上限，0 是不限制
+  today: { type: 'string', default: '2030-01-01' },      // 當作哪一天。選月底時，菜單的銷量排行要加總整個月的訂單
   'same-source': { type: 'boolean', default: false },    // 所有人用同一個網路來源，會碰到每分鐘 600 次的限制
   pause: { type: 'string', default: '1' },               // 停頓時間的倍數，只有測試這個工具時會調小
 } });
@@ -28,7 +29,7 @@ const stages = options.users.split(',').map(Number);
 const [seconds, oldOrders, capacity, pause] = ['seconds', 'orders', 'capacity', 'pause'].map(name => Number(options[name]));
 
 const root = path.join(__dirname, '..');
-const TODAY = '2030-01-01';   // clock.cjs 讓伺服器從這天早上八點開始，不管幾點執行結果都一樣
+const TODAY = options.today;   // clock.cjs 讓伺服器從這天早上八點開始，不管幾點執行結果都一樣
 const DAY = 24 * 3600 * 1000;
 const STEPS = [['accept', {}], ['status', { status: '製作完成' }], ['status', { status: '已取餐', payMethod: '現金' }]];
 const random = list => list[Math.floor(Math.random() * list.length)];
@@ -80,7 +81,7 @@ async function runStage(users) {
     server = fork(path.join(root, 'server.js'), [], {
       cwd: root, execArgv: ['--require', path.join(__dirname, 'clock.cjs')], stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
       env: {
-        ...process.env, NODE_ENV: 'test', STORAGE: 'postgres', PORT: '0', DB_SCHEMA: schema, CLOCK_RUNS: '1',
+        ...process.env, NODE_ENV: 'test', STORAGE: 'postgres', PORT: '0', DB_SCHEMA: schema, CLOCK_RUNS: '1', CLOCK_START: `${TODAY}T00:00:00.000Z`,
         LEGACY_DATA_FILE: path.join(os.tmpdir(), schema, 'absent.json'), DATA_FILE: path.join(os.tmpdir(), schema, 'absent.db'),
         RENDER: options['same-source'] ? '' : 'true',   // 部署在 Render 時，伺服器才會用 CF-Connecting-IP 分辨來源
       },
@@ -195,12 +196,13 @@ function describe(results, elapsed) {
 let cleanUp = async () => {};
 process.once('SIGINT', () => cleanUp().finally(() => process.exit(1)));
 (async () => {
-  if (![...stages, seconds, pause].every(n => n > 0) || ![oldOrders, capacity].every(n => Number.isInteger(n) && n >= 0)) throw new Error('選項要填數字，例如 --users=10,50 --seconds=30 --orders=5000');
+  const realDay = /^\d{4}-\d{2}-\d{2}$/.test(TODAY) && new Date(Date.parse(TODAY) || 0).toISOString().startsWith(TODAY);   // 擋掉二月三十一日
+  if (!realDay || ![...stages, seconds, pause].every(n => n > 0) || ![oldOrders, capacity].every(n => Number.isInteger(n) && n >= 0)) throw new Error('選項要填數字，例如 --users=10,50 --seconds=30 --orders=5000；日期例如 --today=2030-01-31');
   const pool = new Storage(localDatabase()).pool;
   const { rows: [{ server_version: version }] } = await pool.query('SHOW server_version');
   await pool.end();
   console.log(`${os.cpus()[0].model.trim()}，Node.js ${process.version}，PostgreSQL ${version}`);
-  console.log(`每階段 ${seconds} 秒｜${options['same-source'] ? '所有人同一個來源' : '每人不同來源'}｜原有 ${oldOrders} 筆訂單｜${capacity ? `每個時段最多 ${capacity} 份` : '時段容量不限'}\n`);
+  console.log(`每階段 ${seconds} 秒｜${options['same-source'] ? '所有人同一個來源' : '每人不同來源'}｜原有 ${oldOrders} 筆訂單｜${capacity ? `每個時段最多 ${capacity} 份` : '時段容量不限'}｜日期 ${TODAY}\n`);
   console.log('| 人數 | 動作 | 次數 | 每秒 | 中位數 | 第 95 百分位 | 最慢 | 錯誤率 | 429 | 503 |\n|---|---|---|---|---|---|---|---|---|---|');
   const notes = [];
   for (const users of stages) {
