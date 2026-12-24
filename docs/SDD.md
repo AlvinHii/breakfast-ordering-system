@@ -3,7 +3,7 @@
 - 專案名稱：北寧路早餐店 線上點餐與製作管理系統
 - 撰寫日期：2026/10/26
 - 發展者：許能翔，陳科宇，林偉翔，江宗衡，簡誌均
-- 對應文件：專案需求規格文件（SRD）0.9（2026/12/23）
+- 對應文件：專案需求規格文件（SRD）0.10（2026/12/24）
 - 成果影片：[Iteration 1](https://youtu.be/fi60h_EUN3s)、[Iteration 2](https://youtu.be/4qiY5Dn7vMs)、[Iteration 3](https://youtu.be/X7-JgUvkjRE)
 
 ---
@@ -22,6 +22,7 @@
 | 0.8 | Iteration 3 後的改善：未取餐與暫停線上點餐（FR-29）的介面（2.3、2.5、2.6）、流程與狀態（3.2、3.4、3.6）、畫面（UI-04～UI-08、UI-10、UI-14）、資料（schema v6，5.1、5.4）、類別與設計議題 18；資料庫比程式新時說明原因並補上退版步驟（7.1）；新增壓力測試與結果（7.4、設計議題 19）；重拍有變動的截圖 | 2026/12/23 |
 | 0.9 | Iteration 3 後的改善：即時通知被拒絕後自動重連、離開頁面時關閉連線、重新接上後補上錯過的變更（2.4、3.5、3.6、設計議題 4）；測試紀錄（7.4） | 2026/12/23 |
 | 0.11 | Iteration 3 後的改善：今日帳單切到背景時關閉即時通知，開很多個分頁也不會卡住 POS（2.4、3.5、第 6 節、設計議題 4）；測試紀錄（7.4） | 2026/12/23 |
+| 0.12 | Iteration 3 後的改善：每個請求只讀需要的訂單，較早的訂單用到時才查，報表由資料庫加總（2.6、第 5 節、5.4、第 6 節、設計議題 3、19、20）；測試紀錄（7.4）。0.10 沒有使用 | 2026/12/24 |
 
 ---
 
@@ -143,11 +144,12 @@
 | 逾時取消 | 訂單模組 `expireOrders()` | 計時器、接單路由 | 函式呼叫（每 30 秒） | — | — | 取消取餐時間已到的待接單訂單並退點、推播 |
 | 存檔 | 資料存取模組 `save()` | 所有寫入路由 | 函式呼叫 | 記憶體中的 db | dirty 變更標記 | save() 僅標記變更；withState() 在交易成功時用 Storage.save() 更新異動列，提交後才回應 |
 | 推播 | 即時推播模組 `emitOrder()`、`emitUser()`、`emitMenu()`、`emitSlots()` | 訂單、菜單、設定模組 | 函式呼叫 | 訂單、使用者 | SSE 事件 | 依角色與使用者決定對象；`emitSlots()` 只在有設定時段容量時通知各頁重讀剩餘份數 |
-| 資料庫交易 | Storage.transaction() | withState()、初始化、維護工具 | 非同步函式 | client callback | 提交結果或拋錯 | BEGIN、advisory_xact_lock、transaction-local search_path、COMMIT／ROLLBACK |
-| 讀寫快照 | Storage.load()／save() | withState() | 非同步函式 | client、state、previous | 業務資料 | 查詢資料表，僅更新異動資料列；參數化 SQL |
+| 資料庫交易 | Storage.transaction() | withState()、初始化、維護工具 | 非同步函式 | client callback | 提交結果或拋錯 | BEGIN、只在這次交易有效的設定（等待上限、search_path、不開平行工作）與 advisory_xact_lock 一次送出；COMMIT／ROLLBACK |
+| 讀寫資料 | Storage.load()／save() | withState()、搬移與補菜單的工具 | 非同步函式 | client、recent（選填：今天的日期、未取餐從何時算起）、state、previous | 業務資料 | withState() 會給 recent，只讀今天以後、還沒結束、30 天內標記未取餐的訂單，不讀評價；沒有給就讀全部。save() 僅更新異動資料列，只有登入紀錄、餐點和套餐可以刪除；參數化 SQL |
+| 查詢較早的資料 | Queries（兩種版本共用） | 依編號操作訂單、重複送單檢查、我的訂單、菜單、評論、統計、歷史報表 | 非同步函式 | 訂單編號、送單編號、顧客、餐點、日期區間、筆數上限 | 訂單或評價；或由資料庫加總的單數、份數、金額與星等 | 平常沒有讀進來的資料，用到時才查（設計議題 20） |
 | 照片保存與讀取 | Storage.putPhoto()／getPhoto() | 上傳路由／靜態服務 | 非同步函式 | 名稱、格式、Buffer | 圖片資料或 URL | 保留 /uploads/ 網址，資料來自 photos |
 | 儲存方式選擇 | Config.storageKind() | server.js 啟動、check.js | 函式呼叫 | STORAGE、DATABASE_URL、NODE_ENV | `sqlite` 或 `postgres` | 沒有 STORAGE 但有 DATABASE_URL 時為 postgres；都沒有時提示先設定；舊設定 json 視為 sqlite；正式環境不接受 sqlite |
-| 簡單版存取 | SqliteStorage（和 Storage 相同的方法） | withState()、上傳路由、靜態服務 | 非同步函式 | 同 Storage | 同 Storage | 使用 Node.js 內建的 `node:sqlite`；BEGIN IMMEDIATE、COMMIT／ROLLBACK，只寫入異動資料列；照片存在同一個檔案；啟動時依檔案版本補上新欄位，檔案比程式新時停止啟動 |
+| 簡單版存取 | SqliteStorage（和 Storage 相同的方法） | withState()、上傳路由、靜態服務 | 非同步函式 | 同 Storage | 同 Storage | 使用 Node.js 內建的 `node:sqlite`；BEGIN IMMEDIATE、COMMIT／ROLLBACK，讀取範圍和 Storage 相同，只寫入異動資料列；照片存在同一個檔案；啟動時依檔案版本補上新欄位，檔案比程式新時停止啟動 |
 | 來源與次數限制 | network.js：isLocalNetwork()、clientIp()、RateLimiter | 每個請求、註冊、登入鎖定 | 函式呼叫 | 連線位址、標頭 | 是否允許 | 部署在 Render 時由 `CF-Connecting-IP` 取得來源；讀不到時不計次，避免把所有客人當成同一個來源 |
 
 ### 2.7 錯誤回應
@@ -496,7 +498,7 @@ sequenceDiagram
 
 本節對應 FR-19（業務資料保存）與 FR-20（照片保存）。
 
-現行使用 Neon PostgreSQL，預設獨立 schema breakfast_shop。每次 API 取得交易鎖並讀取快照，save() 標記異動，Storage.save() 以參數化 SQL 儲存異動列；完成後提交，再發送通知。資料庫失敗不改存到本機檔案。架設時選簡單版會使用 SQLite，資料表與欄位相同，JSON 欄位存成文字、是非欄位存 0 或 1，見 `database/schema-sqlite.sql` 與設計議題 13。空資料庫可一次性匯入簡單版的 shop.db 或舊的 data.json，轉換 options 為 groups，保留原檔；既有資料不因升級而重設。
+現行使用 Neon PostgreSQL，預設獨立 schema breakfast_shop。每次 API 取得交易鎖，讀取今天的、還沒結束的和近期未取餐的訂單，較早的訂單與評價用到時才查（設計議題 20）；save() 標記異動，Storage.save() 以參數化 SQL 儲存異動列；完成後提交，再發送通知。資料庫失敗不改存到本機檔案。架設時選簡單版會使用 SQLite，資料表與欄位相同，JSON 欄位存成文字、是非欄位存 0 或 1，見 `database/schema-sqlite.sql` 與設計議題 13。空資料庫可一次性匯入簡單版的 shop.db 或舊的 data.json，轉換 options 為 groups，保留原檔；既有資料不因升級而重設。
 
 ### 5.1 資料庫 Schema 與資料實體關係
 
@@ -512,7 +514,7 @@ sequenceDiagram
 | system_state | 資料庫版本、初始化標記及編號計數 |
 | photos | 圖片二進位內容、格式、隨機名稱及建立時間 |
 
-選項、套餐內容及歷史訂單快照保留 JSONB，非所有內容均拆成獨立關聯表。歷史訂單不因現行菜單刪除而抹掉品項快照。資料庫版本為 v6（v4 新增 settings.slot_capacity、orders.requested_time，以及櫃檯 POS 用的 orders.source、dining、pay_method、cash_received；v5 新增 orders.request_key 與唯一索引；v6 新增 orders.no_show_at、users.no_show_cleared_at）；線上訂單的內用外帶與付款方式沿用 v4 的 dining、pay_method，不需要升級；schema.sql 是建表與升級定義，真正資料位於 Neon。
+選項、套餐內容及歷史訂單快照保留 JSONB，非所有內容均拆成獨立關聯表。歷史訂單不因現行菜單刪除而抹掉品項快照。資料庫版本為 v6（v4 新增 settings.slot_capacity、orders.requested_time，以及櫃檯 POS 用的 orders.source、dining、pay_method、cash_received；v5 新增 orders.request_key 與唯一索引；v6 新增 orders.no_show_at、users.no_show_cleared_at）；線上訂單的內用外帶與付款方式沿用 v4 的 dining、pay_method，不需要升級；只讀需要的訂單所用的兩個索引沒有改變欄位，也不升級；schema.sql 是建表與升級定義，真正資料位於 Neon。
 
 #### 5.1.1 現行實體資料庫關係
 
@@ -651,13 +653,13 @@ erDiagram
 breakfast-ordering-system/
 ├── server.js          後端：HTTP 伺服器、API、SSE、OAuth、逾時檢查、資料存取
 ├── config.js          環境變數與安全錯誤訊息
-├── storage.js         資料庫版：pg 連線池、交易、資料對應及照片
+├── storage.js         資料庫版：pg 連線池、交易、資料對應及照片；兩種版本共用的查詢
 ├── storage-sqlite.js  簡單版：讀寫 shop.db（SQLite）
 ├── network.js         判斷店內網路、取得來源位址、次數限制
 ├── 安裝.bat           檢查並安裝 Node.js、執行設定、啟動
 ├── 啟動.bat           每天開啟系統並打開瀏覽器
 ├── database/          schema.sql、schema-sqlite.sql、setup.js（選擇儲存方式）、check.js、expand-menu.js
-├── test/              整合測試（資料庫版、簡單版）、語法檢查、壓力測試、在測試裡執行網頁程式的工具、假的登入服務與固定測試時間
+├── test/              整合測試（資料庫版、簡單版）、語法檢查、壓力測試、數百張舊訂單的測試資料、在測試裡執行網頁程式的工具、假的登入服務與固定測試時間
 ├── package.json       Node 版本、依賴及 npm 指令
 ├── render.yaml        雲端部署設定
 ├── .env.example       無真實密鑰的設定範例
@@ -867,11 +869,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS orders_request_key ON orders(user_id, request_
 -- v6：未取餐。狀態仍是已取消，no_show_at 是老闆標記的時間；no_show_cleared_at 是老闆提早恢復線上點餐的時間，在那之前的次數不再計算。
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS no_show_at TIMESTAMPTZ CHECK (no_show_at IS NULL OR status = '已取消');
 ALTER TABLE users ADD COLUMN IF NOT EXISTS no_show_cleared_at TIMESTAMPTZ;
+
+-- 平常只讀今天的、還沒結束的和最近未取餐的訂單（storage.js 的 RECENT）。這兩個小索引讓資料庫不用翻過所有舊訂單；沒有改變欄位，所以不升版。
+CREATE INDEX IF NOT EXISTS orders_open ON orders(id) WHERE status IN ('待接單','已接單','製作完成');
+CREATE INDEX IF NOT EXISTS orders_missed ON orders(no_show_at) WHERE no_show_at IS NOT NULL;
 ```
 
 ## 6. 類別圖設計 (Class Diagram)
 
-本系統以 JavaScript 函式與物件實作，除 `HttpError` 外，現行另有 Storage、SqliteStorage 與 RateLimiter 類別。以下以 stereotype 表示程式模組：`<<HTML+JS>>` 為前端頁面、`<<JavaScript>>` 為共用腳本、`<<NodeModule>>` 為 `server.js` 內的模組（依職責分組的函式）、`<<entity>>` 為業務資料物件，由 Storage 對應至 PostgreSQL，或由 SqliteStorage 存進 SQLite。
+本系統以 JavaScript 函式與物件實作，除 `HttpError` 外，現行另有 Queries、Storage、SqliteStorage 與 RateLimiter 類別。以下以 stereotype 表示程式模組：`<<HTML+JS>>` 為前端頁面、`<<JavaScript>>` 為共用腳本、`<<NodeModule>>` 為 `server.js` 內的模組（依職責分組的函式）、`<<entity>>` 為業務資料物件，由 Storage 對應至 PostgreSQL，或由 SqliteStorage 存進 SQLite。
 
 ```mermaid
 classDiagram
@@ -994,7 +1000,7 @@ classDiagram
     +shopState()
     +resolveChoices(item, picked)
     +buildLines(raw, shop)
-    +sentBefore(user, requestKey)
+    +sentBefore(request, requestKey)
     +statusOf(order)
     +slotLoad(date)
     +nextOpenTime(load, from, want, close, cap)
@@ -1002,13 +1008,13 @@ classDiagram
     +setStatus(order, status)
     +refund(order, deductEarned)
     +expireOrders()
-    +getOrder(id)
+    +getOrder(request)
   }
   class StatsModule {
     <<NodeModule>>
-    +ratingSummary()
-    +salesBy(orders)
-    +countStatus(orders)
+    +ratingSummary(client)
+    +salesBy(client, from, to)
+    +summarize(totals)
     +payKind(order)
     +refInfo(ref)
   }
@@ -1023,10 +1029,22 @@ classDiagram
   class DataStore {
     <<NodeModule>>
     -db
+    +recentOrders()
     +load()
     +save()
     +seed()
     +nextId(key)
+  }
+  class Queries {
+    <<NodeModule>>
+    +orderById(client, id)
+    +orderByKey(client, userId, requestKey)
+    +ordersOf(client, userId, limit)
+    +ordersBetween(client, from, to, limit)
+    +ratingsOf(client, ref, limit)
+    +ratingTotals(client)
+    +orderTotals(client, from, to)
+    +itemTotals(client, from, to)
   }
   class Storage {
     <<NodeModule>>
@@ -1034,7 +1052,7 @@ classDiagram
     -schema
     +initialize()
     +transaction(action)
-    +load(client)
+    +load(client, recent)
     +save(client, state, previous)
     +putPhoto(client, name, contentType, data)
     +getPhoto(name)
@@ -1047,7 +1065,7 @@ classDiagram
     -db
     +initialize()
     +transaction(action)
-    +load()
+    +load(client, recent)
     +save(client, state, previous)
     +putPhoto(client, name, contentType, data)
     +getPhoto(name)
@@ -1075,6 +1093,8 @@ classDiagram
   }
   DataStore --> Storage : PostgreSQL
   DataStore --> SqliteStorage : SQLite
+  Queries <|-- Storage
+  Queries <|-- SqliteStorage
   AuthModule --> Network : client address
   AuthModule --> RateLimiter : registrations
   Storage ..> Config : configuration
@@ -1192,12 +1212,13 @@ classDiagram
 職責說明：
 
 - **Server**：唯一進入點，依 URL 找到路由，檢查登入與角色（customer／boss／任一登入者），解析 JSON 後呼叫處理函式；需要等外部服務的工作放在 `route()` 的 before，先做完再進資料庫交易；錯誤統一以 `HttpError` 回應。
-- **OrderModule**：`buildLines()` 檢查品項並以伺服器菜單計價，線上下單與櫃檯 POS 共用；`sentBefore()` 以送單編號找出已成立的訂單，避免重複建立；`resolveChoices()` 驗證選項並計算加價；`slotLoad()` 與 `nextOpenTime()` 計算時段份數與最近可取餐時間；所有狀態變更經過 `setStatus()` 以記錄歷程；`expireOrders()` 由計時器每 30 秒呼叫；`statusOf()` 把標記未取餐的訂單和一般取消分開。
-- **StatsModule**：評分摘要、銷售排行、各狀態單數（`countStatus()`）與帳單；`payKind()` 決定一張有效訂單在帳單上屬於哪一種付款方式。
+- **OrderModule**：`buildLines()` 檢查品項並以伺服器菜單計價，線上下單與櫃檯 POS 共用；`sentBefore()` 以送單編號找出已成立的訂單，避免重複建立；`getOrder()` 先找已經讀進來的訂單，沒有才向資料庫查較早的；`resolveChoices()` 驗證選項並計算加價；`slotLoad()` 與 `nextOpenTime()` 計算時段份數與最近可取餐時間；所有狀態變更經過 `setStatus()` 以記錄歷程；`expireOrders()` 由計時器每 30 秒呼叫；`statusOf()` 把標記未取餐的訂單和一般取消分開。
+- **StatsModule**：評分摘要、銷售排行、統計與歷史報表的摘要（`summarize()`）與帳單。數量和金額由資料庫依狀態加總，哪些狀態算銷售只寫在 `server.js` 的 `ACTIVE_SALE`；`payKind()` 決定一張有效訂單在帳單上屬於哪一種付款方式。
 - **MenuModule**：`readGroups()` 檢查選項群組數量、選擇方式、重複名稱與加價範圍。
 - **AuthModule**：密碼雜湊、Session、登入失敗計數與 OAuth；`noShows()` 找出顧客還算數的未取餐訂單，`pausedUntil()` 算出線上點餐暫停到什麼時候。
 - **EventHub**：維護 SSE 連線，依角色與使用者決定推播對象。
-- **DataStore**：概念性模組，對應 server.js 的 withState()、load()、save()、seed()、nextId()，不是獨立 class；save() 只標記 dirty，實際寫入由 Storage 或 SqliteStorage 執行。
+- **DataStore**：概念性模組，對應 server.js 的 withState()、recentOrders()、load()、save()、seed()、nextId()，不是獨立 class；withState() 平常只讀 recentOrders() 指定的範圍；save() 只標記 dirty，實際寫入由 Storage 或 SqliteStorage 執行。
+- **Queries**：storage.js 的 class，Storage 和 SqliteStorage 都繼承它；放平常沒有讀進來的資料要用的查詢，兩種版本使用同一份 SQL。
 - **Storage**：實際宣告於 storage.js 的 class，管理 pg Pool、交易、資料載入與差異儲存及照片。
 - **SqliteStorage**：storage-sqlite.js 的 class，方法名稱和 Storage 相同，資料與照片存在一個 SQLite 檔；server.js 啟動時依設定建立其中一個。
 - **Network、RateLimiter**：network.js，判斷來源是否在店內網路，並限制每個來源的次數；每個 API 請求進入路由前先檢查。
@@ -1289,7 +1310,7 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
 | PostgreSQL 整合 | commit 2bd4de9；保留歷史報表、今日售完、再點一次、訂單備註 |
 | 照片保存與正式部署保護 | commit d3401aa |
 | 菜單擴充工具與 OAuth 設定說明 | commit 72f75d9；菜單擴充為 20 道單品、4 個套餐 |
-| 自動化整合測試 | `npm test` 70 項通過（7 個主測試＋63 個子測試）；資料庫版使用隔離的 PostgreSQL 測試 schema，簡單版使用暫存資料夾 |
+| 自動化整合測試 | `npm test` 80 項通過（7 個主測試＋73 個子測試）；資料庫版使用隔離的 PostgreSQL 測試 schema，簡單版使用暫存資料夾 |
 | 儲存方式（Iteration 3） | 簡單版不設定資料庫即可啟動，重啟後訂單、照片仍在；同時送出的現場單號碼不重複；請求失敗時檔案逐字不變；檔案損壞、正式環境、尚未選擇時停止啟動並說明原因；JSON 版搬進簡單版、簡單版搬進 PostgreSQL 後資料一致且原檔不變；設定指令保留其他設定，輸入錯誤不更動，不在畫面回印密碼與連線網址 |
 | 店內使用與安裝檔（Iteration 3） | 簡單版首頁轉到 POS，註冊、線上下單、第三方登入回 403；預設從區域網路位址連不到，開放平板後才連得到，沒有老闆密碼時拒絕開放；安裝檔在沒有套件的乾淨資料夾檢查：已有 Node.js、沒有 Node.js、安裝失敗、重複啟動。「沒有 Node.js」以替身程式模擬，尚未在全新的 Windows 電腦與實體平板上測試 |
 | 使用量限制（Iteration 3） | 同一來源 1 分鐘內第 601 次起回 429，畫面仍可開啟；過大的請求被拒絕；格式錯誤的網址回 400，網站繼續運作；代理伺服器後方以標頭分辨來源，店內不採用標頭 |
@@ -1306,9 +1327,10 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
 | 線上訂單付款紀錄（2026/12/23） | 沒有選付款方式回 400，訂單維持製作完成、不發點數；現金、行動支付、未付款、點數全額折抵、沒有紀錄的舊訂單各一張，帳單各項相加等於營業額；現場單的付款方式不會被改掉；簡單版接手的舊線上訂單也能收款取餐 |
 | 未取餐與暫停線上點餐（2026/12/23） | 取餐時間後 29 分鐘不能標記、30 分鐘可以；不計營業額、退回點數、時段份數不變；當天可改回已取餐，隔天不行；三次後下單回 403，滿 30 天或老闆恢復後可再下單；`shop.db` 從上一版升級後原有資料不變 |
 | 資料庫版本與退版（2026/12/23） | 資料庫比程式新時停止啟動、說明原因、不改資料；用第 5、6 版程式在本機走過升級、改版本號、退版、再升級，訂單與未取餐紀錄都保留。Render 與 Neon 沒有演練 |
-| 壓力測試（2026/12/23） | `npm run test:load` 在本機測 10、50、100、200 人：資料量小時 200 人送單最慢 135 ms；5,000 筆訂單時 50 人的中位數要 14 秒。16 個階段的訂單都沒有遺失或重複，數字與瓶頸見[測試文件](TD.md)第 6.2 節。沒有測 Render、Neon 與簡單版 |
+| 壓力測試（2026/12/23） | `npm run test:load` 在本機測 10、50、100、200 人：資料量小時 200 人送單最慢 135 ms；5,000 筆訂單時 50 人的中位數要 14 秒（12/24 已改善，見下方）。16 個階段的訂單都沒有遺失或重複，數字與瓶頸見[測試文件](TD.md)第 6.2 節。沒有測 Render、Neon 與簡單版 |
 | 即時通知重新連線（2026/12/23） | 用 Edge 檢查：伺服器回 429 或 503 後自動接上並補上漏掉的訂單；後台與 POS 來回切換 20 次，最慢 152 ms；POS 點到一半離開，按上一頁回來這一單還在；伺服器重新啟動後 2.4 秒補上訂單。用程式模擬 200 位來源不同的顧客同時重連，全部成功，最慢 7.1 秒。沒有測正式網站與手機 |
 | 今日帳單在背景（2026/12/23） | 用 Edge 從 POS 連開 8 個帳單分頁都不關：修改前第 6 個起打不開，POS 收款 8 秒沒有回應；修改後都打得開，不到 0.1 秒完成收款，背景的帳單不占用連線，切回去會補上新訂單。後台、POS、顧客頁在背景時照常收到通知，後台與顧客頁也有提示音。沒有測正式網站與手機 |
+| 只讀需要的訂單（2026/12/24） | 兩種版本都用 531 張舊訂單檢查：搬移、存檔、補示範菜單、重新啟動後，舊訂單、評價和帳號都不變；熱門、評價、統計、歷史報表、我的訂單、重複送單、未取餐次數都算到舊訂單；平常的操作只讀 4 張。另外讓修改前後的程式用同一份隨機資料做一樣的操作，回應、即時通知和最後存下的資料完全相同。已有 5,000 筆訂單時，50 人的中位數從 12.8 秒降到 7 毫秒，200 人從 43.9 秒降到 27 毫秒，做法與數字見[測試文件](TD.md)第 5 節與第 6.2 節。沒有測 Render 與 Neon |
 | 測試內容 | 帳密與角色、菜單套餐設定、照片重啟保存、今日售完、提交後 SSE、訂單點數評價、同時折抵與退款、交易回滾、服務重啟、舊檔匯入、資料庫版本升級、正式環境登入保護 |
 
 ---
@@ -1344,7 +1366,7 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
   2. 雲端服務（Firebase）。
   3. 單一 JSON 檔，啟動時載入記憶體。
 - 決策與理由(Decision and Rationale)：早期原型採方案 3；Iteration 2 改採方案 1 的 PostgreSQL，由 Neon 託管。理由為跨部署保存資料、支援資料約束及交易，並沿用原 API 與前端物件格式。
-- 後果(Consequences)：需要 DATABASE_URL 與 pg 套件；刪除 data.json 不會重設正式資料。現行仍讀完整快照並用共用交易鎖，SSE 尚未跨實例共享，因此維持單一服務實例；大量資料查詢與分頁另列後續優化。
+- 後果(Consequences)：需要 DATABASE_URL 與 pg 套件；刪除 data.json 不會重設正式資料。請求用共用交易鎖一個接一個處理，SSE 尚未跨實例共享，因此維持單一服務實例。原本每個請求都讀取全部資料，訂單多了會變慢，已改為只讀需要的訂單（議題 20）；歷史報表的訂單明細仍最多列 500 筆，沒有分頁。
 
 ### 議題 4：即時通知技術
 
@@ -1520,4 +1542,21 @@ Render Free 閒置後休眠，下次訪問需等待喚醒。
   2. 自己寫測試程式，伺服器與臨時資料庫都由它啟動。
   3. 測試時暫時關掉次數限制。
 - 決策與理由(Decision and Rationale)：採用方案 2。程式不接受網址，也拒絕連到其他電腦的資料庫，不會誤測正式網站；送單、即時通知、老闆接單和事後核對可以寫在一起，不增加套件。不採用方案 3，因為關掉限制後，測到的就不是實際上線的程式；改用不同的來源位址，並另外測一次同一個來源。
-- 後果(Consequences)：伺服器、資料庫和測試程式共用一台電腦，數字只能用來比較不同情況，不能當成 Render 的承受人數。測試找到四個瓶頸：每次請求都讀取全部訂單、時段份數變動時所有網頁同時重新讀菜單、同一個網路共用次數限制、即時通知被拒絕後不會重連。最後一項已改善（設計議題 4），其餘三項尚未修改。
+- 後果(Consequences)：伺服器、資料庫和測試程式共用一台電腦，數字只能用來比較不同情況，不能當成 Render 的承受人數。測試找到四個瓶頸：每次請求都讀取全部訂單、時段份數變動時所有網頁同時重新讀菜單、同一個網路共用次數限制、即時通知被拒絕後不會重連。第一項（議題 20）和最後一項（議題 4）已改善，其餘兩項尚未修改。
+
+### 議題 20：訂單越來越多時，每個請求要讀多少資料
+
+- 議題內容(Issue)：原本每個請求都把所有訂單和評價讀進記憶體再處理，訂單累積到數千筆後，看菜單、送單都要等很久。
+- 背景(Context)：請求一個接一個處理，一個變慢，後面的都要跟著等。一天 50 張的話，大約 100 天就有 5,000 筆；這時光是讀一次菜單就要 0.2 秒，50 人同時使用的中位數超過 10 秒。但排行、評價、我的訂單、重複送單、未取餐次數、統計和歷史報表都會用到較早的訂單，結果不能改變。
+- 考量方案(Alternatives)：
+  1. 平常只讀今天以後的、還沒結束的、30 天內標記未取餐的訂單。較早的訂單和評價用到時才查，報表的數量和金額由資料庫加總。
+  2. 啟動時把所有訂單讀進記憶體並一直留著，之後只寫入有變動的資料。
+  3. 把較早的訂單搬到另一張資料表。
+- 決策與理由(Decision and Rationale)：採用方案 1。大部分路由不用改，資料表的欄位也不變，出問題時可以直接退回上一版程式。方案 2 讀取最少，但 Render 更新版本時新舊程式會短暫同時執行，記憶體裡的資料可能過期，存檔時會蓋掉另一個程式剛寫入的訂單或點數。方案 3 要升級資料庫，統計和依編號查詢都得查兩張表。
+- 後果(Consequences)：
+  - 忘記指定範圍時會讀取全部，只是比較慢，不會漏資料；搬移資料和補菜單的工具就是這樣用。
+  - 以後新增的功能如果要用到較早的訂單，必須另外查詢，不能只看 `db.orders`。
+  - `Storage.save()` 不能刪除訂單、評價和帳號，否則沒有讀進來的會被當成已刪除。新編號取編號計數和資料庫最大編號中較大的，不用讀到的筆數計算。
+  - 讀菜單多了兩次加總。完全沒有舊訂單時每次多約 1 毫秒，累積約 25 筆後就比原本快。
+  - 帳號、登入紀錄和一直沒有按完成的訂單，每次仍然會讀取。
+  - 量測結果見[測試文件](TD.md)第 6.2 節。時段份數變動時所有網頁重新讀菜單（D-22）、同一個網路共用次數限制（D-23）仍然存在。
