@@ -11,6 +11,7 @@ const path = require('node:path');
 const { SqliteStorage } = require('../storage-sqlite');
 const { openPage } = require('./page');
 const { downgrade } = require('./old-file');
+const { COUNTED, MONTH_END, fillOldOrders, checkPartialSave, checkReports, checkByNumber, checkOnlyTouched, loaded, contents } = require('./old-orders');
 const root = path.join(__dirname, '..');
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2uoAAAAASUVORK5CYII=', 'base64');
 
@@ -25,9 +26,9 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     ...process.env, NODE_ENV: 'test', PORT: '0', DATABASE_URL: '', STORAGE: 'sqlite', LAN: '', RENDER: '', DATA_FILE: dataFile,
     LEGACY_DATA_FILE: path.join(scratch, 'absent.json'), UPLOAD_DIR: uploads, BOSS_PASSWORD: 'testboss1234', ...overrides,
   });
-  const options = overrides => ({ cwd: root, env: environment(overrides), execArgv: ['--require', path.join(__dirname, 'clock.cjs')], stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
-  async function start(overrides = {}) {
-    const child = fork(path.join(root, 'server.js'), [], options(overrides));
+  const options = (overrides, execArgv = []) => ({ cwd: root, env: environment(overrides), execArgv: ['--require', path.join(__dirname, 'clock.cjs'), ...execArgv], stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+  async function start(overrides = {}, execArgv = []) {
+    const child = fork(path.join(root, 'server.js'), [], options(overrides, execArgv));
     processes.add(child);
     let diagnostic = '';
     child.stderr.on('data', b => { diagnostic += b; });
@@ -499,6 +500,45 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     assert.deepEqual(expand('--apply').added, [], '重複執行不可加出同名餐點');
     const state = await saved(file);
     assert.deepEqual([state.menu.length, state.combos.length, state.users.length], [20, 4, 1]);
+  });
+
+  await t.test('reading only recent orders never loses the older ones', async () => {
+    const file = path.join(scratch, 'old.db');
+    await stop(await start({ DATA_FILE: file }));
+    const storage = new SqliteStorage({ file });
+    await storage.initialize();
+    try {
+      await fillOldOrders(storage);
+      await checkPartialSave(storage);
+    } finally { await storage.close(); }
+  });
+
+  await t.test('orders from long ago still count everywhere and can be handled, without being read every time', async () => {
+    const file = path.join(scratch, 'old.db'), before = await saved(file);
+    const shop = await start({ DATA_FILE: file, ...MONTH_END }, COUNTED), cookie = await login(shop);
+    const call = async (route, more) => (await api(route, { instance: shop, cookie, ...more })).value;
+    await call('/api/me');
+    assert.deepEqual(await loaded(shop), { orders: 4, ratings: 0 }, '兩張沒有結束的，加上兩張 30 天內未取餐的');
+    await checkReports(call);
+    assert.deepEqual(await loaded(shop), { orders: 4, ratings: 0 });
+    await checkByNumber(call);
+    await stop(shop);
+    checkOnlyTouched(before, await saved(file));
+  });
+
+  await t.test('orders from long ago survive the data.json import, the sample menu tool and a restart', async () => {
+    const before = await saved(path.join(scratch, 'old.db'));
+    const overrides = { DATA_FILE: path.join(scratch, 'old-json.db'), LEGACY_DATA_FILE: path.join(scratch, 'old.json'), ...MONTH_END };
+    fs.writeFileSync(overrides.LEGACY_DATA_FILE, JSON.stringify({ ...before, seq: {} }));   // 舊檔的編號不能相信，要看實際的訂單
+    await stop(await start(overrides));
+    const menu = spawnSync(process.execPath, [path.join(root, 'database/expand-menu.js'), '--apply'], { cwd: root, env: environment(overrides), encoding: 'utf8' });
+    assert.equal(menu.status, 0, menu.stderr);
+    const shop = await start(overrides);
+    assert.equal((await api('/api/pos/orders', { instance: shop, cookie: await login(shop), body: counter(), status: 201 })).value.id, 533);
+    await stop(shop);
+    const after = await saved(overrides.DATA_FILE);
+    assert.equal(after.menu.length, 20);
+    assert.deepEqual([after.orders.pop().id, contents(after)], [533, contents(before)]);
   });
 
   await t.test('opens to tablets only with a real password and hides the sample one', async () => {

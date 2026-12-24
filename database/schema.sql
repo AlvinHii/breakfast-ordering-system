@@ -83,3 +83,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS orders_request_key ON orders(user_id, request_
 -- v6：未取餐。狀態仍是已取消，no_show_at 是老闆標記的時間；no_show_cleared_at 是老闆提早恢復線上點餐的時間，在那之前的次數不再計算。
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS no_show_at TIMESTAMPTZ CHECK (no_show_at IS NULL OR status = '已取消');
 ALTER TABLE users ADD COLUMN IF NOT EXISTS no_show_cleared_at TIMESTAMPTZ;
+
+-- 平常只讀今天的、還沒結束的和最近未取餐的訂單（storage.js 的 RECENT）。這兩個小索引讓資料庫不用翻過所有舊訂單；沒有改變欄位，所以不升版。
+CREATE INDEX IF NOT EXISTS orders_open ON orders(id) WHERE status IN ('待接單','已接單','製作完成');
+CREATE INDEX IF NOT EXISTS orders_missed ON orders(no_show_at) WHERE no_show_at IS NOT NULL;

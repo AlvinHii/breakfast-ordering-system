@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { fork } = require('node:child_process');
+const { fork, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -9,10 +9,12 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const net = require('node:net');
-const { Storage } = require('../storage');
+const { Storage, RECENT } = require('../storage');
+const { SqliteStorage } = require('../storage-sqlite');
 const { localDatabase } = require('./local-database');
 const { openPage } = require('./page');
 const { downgrade } = require('./old-file');
+const { COUNTED, MONTH_END, OLD_KEY, OLD_CUSTOMER, fillOldOrders, checkPartialSave, checkReports, checkByNumber, checkOnlyTouched, loaded, contents, ids } = require('./old-orders');
 const root = path.join(__dirname, '..');
 
 test('PostgreSQL migration, order lifecycle, atomicity and restart persistence', { timeout: 240000 }, async t => {
@@ -20,10 +22,12 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
   const schema = `test_breakfast_${suffix}`;
   const importedSchema = `${schema}_import`;
   const movedSchema = `${schema}_moved`;
+  const oldSchema = `${schema}_old`;
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'breakfast-pg-test-'));
   const config = { ...localDatabase(), schema };
   const storage = new Storage(config);
   const imported = new Storage({ ...config, schema: importedSchema });
+  const old = new Storage({ ...config, schema: oldSchema });
   const processes = new Set();
   let app;
   async function start(targetSchema = schema, legacyFile = path.join(scratch, 'absent.json'), overrides = {}, execArgv = []) {
@@ -79,12 +83,13 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
   t.after(async () => {
     for (const child of processes) { if (child.exitCode !== null || child.signalCode) continue; const exit = once(child, 'exit'); child.kill(); await exit; }
     // 僅刪除這次測試自行建立、名稱已驗證的 schema。
-    for (const name of [schema, importedSchema, movedSchema]) {
-      assert.match(name, /^test_breakfast_[a-f0-9]{12}(_import|_moved)?$/);
+    for (const name of [schema, importedSchema, movedSchema, oldSchema]) {
+      assert.match(name, /^test_breakfast_[a-f0-9]{12}(_import|_moved|_old)?$/);
       await storage.pool.query(`DROP SCHEMA IF EXISTS "${name}" CASCADE`);
     }
     await storage.close();
     await imported.close();
+    await old.close();
     fs.rmSync(scratch, { recursive: true, force: true });
   });
   app = await start();
@@ -848,5 +853,93 @@ test('PostgreSQL migration, order lifecycle, atomicity and restart persistence',
     const rows = await storage.pool.query(`SELECT data FROM "${movedSchema}".photos WHERE name = $1`, [photo.url.split('/').pop()]);
     assert.deepEqual(rows.rows[0].data, bytes);
     await stop(upgraded);
+  });
+  const everything = storage => storage.transaction(client => storage.load(client));
+  await t.test('orders from long ago move from the simple version into PostgreSQL unchanged', async () => {
+    const file = path.join(scratch, 'old.db');
+    await stop(await start(oldSchema, undefined, { STORAGE: 'sqlite', DATABASE_URL: '', DATA_FILE: file }));
+    const source = new SqliteStorage({ file });
+    await source.initialize();
+    await fillOldOrders(source);
+    const before = await source.load();
+    await source.close();
+    downgrade(file);   // 舊檔還沒有未取餐的欄位，搬移時照樣要讀到全部
+    for (const o of before.orders) delete o.noShowAt;
+    await stop(await start(oldSchema, undefined, { DATA_FILE: file }));
+    const after = await everything(old);
+    assert.equal(after.orders.length, 531);
+    assert.deepEqual(contents(after), contents(before));
+    assert.deepEqual(after.seq, before.seq);
+  });
+  await t.test('reading only recent orders never loses the older ones', async () => {
+    await old.pool.query(`UPDATE "${oldSchema}".orders SET no_show_at = (order_date || 'T02:00:00Z')::timestamptz WHERE id IN (521, 528, 529)`);   // 補回舊檔沒有的欄位
+    await checkPartialSave(old);
+  });
+  await t.test('orders from long ago still count everywhere and can be handled, without being read every time', async () => {
+    const before = await everything(old);
+    const site = await start(oldSchema, undefined, MONTH_END, COUNTED);
+    const manager = (await api('/api/login', { instance: site, body: { username: 'boss', password: 'testboss1234' } })).cookie;
+    const call = async (route, more) => (await api(route, { instance: site, cookie: manager, ...more })).value;
+    await call('/api/me');
+    assert.deepEqual(await loaded(site), { orders: 4, ratings: 0 }, '兩張沒有結束的，加上兩張 30 天內未取餐的');
+    await checkReports(call);
+    assert.deepEqual(await loaded(site), { orders: 4, ratings: 0 });
+    await checkByNumber(call);
+    await stop(site);
+    checkOnlyTouched(before, await everything(old));
+  });
+  await t.test('customers can still see, resend and rate orders from long ago, and missed pickups count for 30 days', async () => {
+    const site = await start(oldSchema, undefined, MONTH_END);
+    const manager = (await api('/api/login', { instance: site, body: { username: 'boss', password: 'testboss1234' } })).cookie;
+    const call = async (route, more) => (await api(route, { instance: site, cookie: `sid=${OLD_CUSTOMER}`, ...more })).value;
+    // 自己最近的 50 筆，由新到舊；第 525 號是櫃檯的現場單
+    assert.deepEqual(ids(await call('/api/my/orders')), Array.from({ length: 51 }, (_, i) => 531 - i).filter(id => id !== 525));
+    const again = await call('/api/orders', { body: { ...orderBody, pickupTime: '12:00', requestKey: OLD_KEY } });
+    assert.deepEqual([again.id, again.date, again.repeated], [1, '2029-12-01', true], '很久以前送過的單再送一次，不可變成新的一張');
+    assert.match((await call('/api/orders/3/cancel', { body: {}, status: 400 })).error, /店家已處理/);
+
+    const rate = (id, status = 200) => call(`/api/orders/${id}/rate`, { body: { ratings: [{ ref: 'item:5', stars: 1, comment: '補寫的評價' }] }, status });
+    assert.equal((await rate(41)).rated, true);
+    for (const id of [1, 41]) assert.match((await rate(id, 400)).error, /已經評價過了/);
+    await rate(525, 404);   // 不是自己的訂單
+    assert.deepEqual((await call('/api/menu')).ratings, { 'item:5': { count: 41, dist: [0, 1, 0, 10, 0, 30], avg: 4.4 } });
+    assert.equal((await call('/api/ratings/item:5'))[0].comment, '補寫的評價');
+
+    // 30 天內已經有兩次未取餐，更早的那次不算；再一次就暫停
+    assert.equal((await call('/api/me')).blocked, '');
+    await api('/api/boss/orders/522/no-show', { instance: site, cookie: manager, body: {} });
+    assert.match((await call('/api/me')).blocked, /30 天有 3 次沒有來取餐，線上點餐暫停到 02\/09 10:00/);
+    const [blocked] = (await api('/api/boss/blocked', { instance: site, cookie: manager })).value;
+    assert.deepEqual([blocked.name, blocked.orders.map(o => o.date)], ['老顧客', ['2030-01-10', '2030-01-20', '2029-12-28']]);
+    await stop(site);
+    const after = await everything(old);
+    assert.deepEqual([after.orders.length, after.ratings.length, after.orders[40].rated, after.orders[521].status], [532, 41, true, '已取消']);
+  });
+  await t.test('recent orders come from small indexes, and every transaction holds the lock and limits its waiting', async () => {
+    const plan = await old.transaction(async client => {
+      await client.query('SET LOCAL enable_seqscan = off');   // 測試資料少，資料庫會認為整張表讀過比較快
+      return (await client.query(`EXPLAIN SELECT * FROM orders ${RECENT.orders}`, ['2030-01-31', '2030-01-01T00:00:00.000Z'])).rows.map(row => row['QUERY PLAN']).join('\n');
+    });
+    for (const index of ['orders_date_status', 'orders_open', 'orders_missed']) assert.ok(plan.includes(index), `${index}\n${plan}`);
+    const settings = async client => (await client.query(`SELECT current_setting('lock_timeout') AS lock, current_setting('statement_timeout') AS statement, current_setting('max_parallel_workers_per_gather') AS parallel,
+      (SELECT count(*)::int FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted) AS held`)).rows[0];
+    const outside = await settings(old.pool);
+    assert.deepEqual(await old.transaction(settings), { lock: '15s', statement: '30s', parallel: '0', held: 1 }, '兩個伺服器同時執行時，靠這個鎖一個接一個處理');
+    assert.deepEqual(await settings(old.pool), outside, '只在交易裡有效，不影響同一條連線之後的工作');
+  });
+  await t.test('orders from long ago survive the data.json import, the sample menu tool and a restart', async () => {
+    const before = await everything(old), legacy = path.join(scratch, 'old.json');
+    fs.writeFileSync(legacy, JSON.stringify({ ...before, seq: {} }));   // 舊檔的編號不能相信，要看實際的訂單
+    await old.pool.query(`DROP SCHEMA "${oldSchema}" CASCADE`);
+    await stop(await start(oldSchema, legacy, MONTH_END));
+    const menu = spawnSync(process.execPath, [path.join(root, 'database/expand-menu.js'), '--apply'], { cwd: root, env: { ...process.env, STORAGE: 'postgres', DB_SCHEMA: oldSchema }, encoding: 'utf8' });
+    assert.equal(menu.status, 0, menu.stderr);
+    const site = await start(oldSchema, legacy, MONTH_END);
+    const manager = (await api('/api/login', { instance: site, body: { username: 'boss', password: 'testboss1234' } })).cookie;
+    assert.equal((await api('/api/pos/orders', { instance: site, cookie: manager, body: { items: orderBody.items, dining: '外帶', payMethod: '行動支付' }, status: 201 })).value.id, 533);
+    await stop(site);
+    const after = await everything(old);
+    assert.equal(after.menu.length, 20);
+    assert.deepEqual([after.orders.pop().id, contents(after)], [533, contents(before)]);
   });
 });

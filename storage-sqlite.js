@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { SetupError } = require('./config');
-const { tables, records } = require('./storage');
+const { Queries, tables, records, DELETABLE, RECENT } = require('./storage');
 
 const VERSION = 2;
 // 從第 1 版開始，每一版升到下一版要改的欄位；新檔案直接用 schema-sqlite.sql 建立
@@ -17,9 +17,11 @@ const toColumn = (row, key, type) => {
   return typeof value === 'boolean' ? Number(value) : value;
 };
 
-class SqliteStorage {
+class SqliteStorage extends Queries {
   constructor({ file }) {
+    super();
     this.kind = 'sqlite';
+    this.lines = 'json_each(items) AS line';
     this.label = `簡單版，資料存在 ${path.basename(file)}`;
     this.file = file;
   }
@@ -54,24 +56,35 @@ class SqliteStorage {
       throw error;
     }
   }
-  async load() {
+  // SQL 用 $1、$2 依序對應 values，和 PostgreSQL 版的寫法相同。
+  async rows(_client, sql, values = []) {
+    return this.db.prepare(sql).all(Object.fromEntries(values.map((value, i) => [`$${i + 1}`, value])));
+  }
+  toRecord(table, row) {
+    return Object.fromEntries(tables[table].flatMap(([column, key, type]) => {
+      const value = row[column];
+      if (type === 'optional' && (value ?? null) === null) return [];   // 還沒升級的舊檔沒有新欄位
+      return [[key, type === 'json' ? JSON.parse(value) : BOOLEAN.has(key) ? Boolean(value) : value]];
+    }));
+  }
+  // recent 的用法和 PostgreSQL 版相同，沒有給就讀全部。
+  async load(client, recent) {
     const meta = Object.fromEntries(this.db.prepare('SELECT key, value FROM system_state').all().map(row => [row.key, JSON.parse(row.value)]));
     if (!meta.initialized) return null;
     const s = this.db.prepare('SELECT * FROM settings').get();
-    const state = { seq: meta.seq, settings: { open: s.open_time, close: s.close_time, accepting: Boolean(s.accepting), pointRate: s.point_rate, slotCapacity: s.slot_capacity } };
-    for (const [table, fields] of Object.entries(tables)) {
-      const list = this.db.prepare(`SELECT * FROM ${table} ORDER BY id`).all().map(row => Object.fromEntries(fields.flatMap(([column, key, type]) => {
-        const value = row[column];
-        if (type === 'optional' && (value ?? null) === null) return [];   // 還沒升級的舊檔沒有新欄位
-        return [[key, type === 'json' ? JSON.parse(value) : BOOLEAN.has(key) ? Boolean(value) : value]];
-      })));
+    const [last] = await this.rows(client, 'SELECT (SELECT max(id) FROM orders) AS orders, (SELECT max(id) FROM ratings) AS ratings');
+    const seq = { ...meta.seq, order: Math.max(meta.seq.order || 0, last.orders), rating: Math.max(meta.seq.rating || 0, last.ratings) };   // 新編號不可以和沒讀進來的重複
+    const state = { seq, settings: { open: s.open_time, close: s.close_time, accepting: Boolean(s.accepting), pointRate: s.point_rate, slotCapacity: s.slot_capacity } };
+    for (const table of Object.keys(tables)) {
+      const rows = await this.rows(client, `SELECT * FROM ${table} ${recent && RECENT[table] || ''} ORDER BY id`, recent && table === 'orders' ? [recent.today, recent.since] : []);
+      const list = rows.map(row => this.toRecord(table, row));
       state[table] = table === 'sessions' ? Object.fromEntries(list.map(({ id, ...value }) => [id, value])) : list;
     }
     return state;
   }
   async save(_client, state, previous = null) {
-    // 只寫入變動的資料列；刪除時先刪引用別人的表。
-    for (const table of ['ratings', 'sessions', 'orders', 'combos', 'menu', 'users']) {
+    // 只寫入變動的資料列。
+    for (const table of DELETABLE) {
       const ids = new Set(records(state, table).map(row => row.id));
       for (const row of records(previous, table)) if (!ids.has(row.id)) this.db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(row.id);
     }
