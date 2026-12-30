@@ -9,6 +9,9 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { SqliteStorage } = require('../storage-sqlite');
+const { openPage } = require('./page');
+const { downgrade } = require('./old-file');
+const { COUNTED, MONTH_END, fillOldOrders, checkPartialSave, checkReports, checkByNumber, checkOnlyTouched, loaded, contents } = require('./old-orders');
 const root = path.join(__dirname, '..');
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2uoAAAAASUVORK5CYII=', 'base64');
 
@@ -23,9 +26,9 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     ...process.env, NODE_ENV: 'test', PORT: '0', DATABASE_URL: '', STORAGE: 'sqlite', LAN: '', RENDER: '', DATA_FILE: dataFile,
     LEGACY_DATA_FILE: path.join(scratch, 'absent.json'), UPLOAD_DIR: uploads, BOSS_PASSWORD: 'testboss1234', ...overrides,
   });
-  const options = overrides => ({ cwd: root, env: environment(overrides), execArgv: ['--require', path.join(__dirname, 'clock.cjs')], stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
-  async function start(overrides = {}) {
-    const child = fork(path.join(root, 'server.js'), [], options(overrides));
+  const options = (overrides, execArgv = []) => ({ cwd: root, env: environment(overrides), execArgv: ['--require', path.join(__dirname, 'clock.cjs'), ...execArgv], stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+  async function start(overrides = {}, execArgv = []) {
+    const child = fork(path.join(root, 'server.js'), [], options(overrides, execArgv));
     processes.add(child);
     let diagnostic = '';
     child.stderr.on('data', b => { diagnostic += b; });
@@ -168,6 +171,13 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     const s = bill.summary;
     assert.deepEqual([s.online, s.cash, s.mobile], [{ orders: 1, revenue: 50 }, { orders: 1, revenue: 50 }, { orders: 1, revenue: 50 }]);
     assert.deepEqual(s.unpicked, { orders: 2, revenue: 100 });
+    assert.deepEqual(s.onlineUnpaid, { orders: 1, revenue: 50 });
+    // 舊的線上訂單沒有內用外帶與付款方式，畫面照常顯示
+    const screen = async (route, place) => (await openPage(route, { url: app.url, cookie: boss })).html(place);
+    for (const html of [await screen('/bill', '#bill'), await screen('/boss', '#lMaking')]) {
+      assert.match(html, /測試同學|線上/);
+      assert.doesNotMatch(html, /undefined|null/);
+    }
     assert.deepEqual([s.orders, s.portions, s.subtotal, s.pointsUsed, s.revenue], [3, 6, 150, 0, 150]);
     assert.deepEqual([s.pending, s.cancelled, s.rejected], [0, 1, 0]);
     assert.deepEqual(bill.items, [{ name: '奶茶', qty: 6, revenue: 150 }]);
@@ -176,9 +186,47 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     await stop(app);
     app = await start(overrides);   // 第二次啟動不可再匯入一次
     assert.equal((await api('/api/boss/orders', { cookie: boss })).value.length, 5);
+    const move = (body, status) => api('/api/boss/orders/1/status', { cookie: boss, body, status });
+    await move({ status: '製作完成' });
+    await move({ status: '已取餐' }, 400);
+    await move({ status: '已取餐', payMethod: '現金' });
+    const settled = (await api('/api/boss/daily-bill', { cookie: boss })).value.summary;
+    assert.deepEqual([settled.onlineCash, settled.onlineUnpaid], [{ orders: 1, revenue: 50 }, { orders: 0, revenue: 0 }]);
     await stop(app);
     assert.equal(fs.readFileSync(legacy, 'utf8'), original);
-    assert.equal((await saved(overrides.DATA_FILE)).users[1].points, 7, '會員資料保留，之後可以搬到資料庫版');
+    const kept = await saved(overrides.DATA_FILE);
+    assert.equal(kept.orders[0].payMethod, '現金');
+    assert.equal(kept.users[1].points, 8, '會員的 7 點保留，取餐再得 1 點，之後可以搬到資料庫版');
+  });
+
+  await t.test('adds the new columns to a file from the previous version and keeps everything in it', async () => {
+    const file = path.join(scratch, 'previous.db');
+    fs.copyFileSync(path.join(scratch, 'moved', 'shop.db'), file);
+    const before = await saved(file);
+    downgrade(file);
+    app = await start({ DATA_FILE: file });
+    await stop(app);
+    assert.deepEqual(await saved(file), before);
+    // 升級後可以把以前的線上訂單標記為未取餐
+    const order = before.orders.find(o => o.source === 'online' && o.status === '已取餐');
+    const storage = new SqliteStorage({ file });
+    await storage.initialize();
+    await storage.transaction(async () => { const state = await storage.load(), next = structuredClone(state); Object.assign(next.orders.find(o => o.id === order.id), { status: '已接單', payMethod: undefined }); await storage.save(null, next, state); });
+    await storage.close();
+    app = await start({ DATA_FILE: file });
+    boss = await login();
+    const changed = once(app.child, 'message');
+    app.child.send({ clock: '2030-01-01T01:30:00.000Z' });   // 09:30，取餐時間 09:00
+    await changed;
+    await api(`/api/boss/orders/${order.id}/no-show`, { cookie: boss, body: {} });
+    assert.equal((await api('/api/boss/daily-bill', { cookie: boss })).value.summary.noShow, 1);
+    const markup = await (await fetch(app.url + '/boss')).text();
+    assert.ok(!/id="blockPanel"|=== 'settings'\) loadBlocked/.test(markup), '簡單版沒有線上點餐，不顯示暫停名單');
+    const { html } = await openPage('/boss', { url: app.url, cookie: boss, now: '2030-01-01T01:30:00.000Z' });
+    assert.match(html('#lDone'), /未取餐/);
+    await stop(app);
+    const missed = (await saved(file)).orders.find(o => o.id === order.id);
+    assert.deepEqual([missed.status, missed.noShowAt], ['已取消', '2030-01-01T01:30:00.000Z']);
   });
 
   await t.test('bill page is served and linked from the boss page and the POS', async () => {
@@ -190,6 +238,252 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     await stop(app);
   });
 
+  await t.test('a page refused live updates tries again later, waiting longer each time', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'refused.db') });
+    const page = await openPage('/boss', { url: shop.url, cookie: await login(shop) });
+    // 被伺服器拒絕（429 或 503）後，過幾秒才會再連
+    const refused = async () => {
+      const { length } = page.streams;
+      await page.streams.at(-1).refuse();
+      await page.back(false);   // 瀏覽器可能等到連線被拒絕，才說頁面第一次載入完成
+      assert.equal(page.streams.length, length, '頁面載入完成時不可以馬上重連');
+      for (let seconds = 1; seconds <= 60; seconds++) {
+        await page.wait(1);
+        if (page.streams.length > length) return seconds;
+      }
+      assert.fail('等了一分鐘都沒有重連');
+    };
+    const waits = [];
+    for (let i = 0; i < 6; i++) waits.push(await refused());
+    assert.ok(waits[0] > 1 && waits[0] <= 10, `過幾秒就要再試：${waits}`);
+    assert.ok(waits[0] < waits[1] && waits[1] < waits[2], `間隔要逐次拉長：${waits}`);
+    // 接上後重新計算；很多人同時被拒絕時，再連的時間要錯開
+    const next = async random => {
+      await page.streams.at(-1).accept();
+      await page.run(`Math.random = () => ${random}`);
+      return refused();
+    };
+    const [early, late] = [await next(0), await next(0.9)];
+    assert.ok(early < late && late <= 10, `${early} 秒、${late} 秒`);
+    await stop(shop);
+  });
+
+  await t.test('every page catches up on what it missed once live updates are back', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'missed.db') });
+    const cookie = await login(shop);
+    const sell = async () => (await api('/api/pos/orders', { instance: shop, cookie, body: counter(), status: 201 })).value.number;
+    const soldOut = value => api('/api/boss/menu/6/soldout', { instance: shop, cookie, body: { soldOut: value } });
+    for (const [route, place, menu] of [['/boss', '#lMaking', '#menuTable'], ['/pos', '#todayList', '#pgrid'], ['/bill', '#bill']]) {
+      const page = await openPage(route, { url: shop.url, cookie, now: '2030-01-01T00:00:00.000Z' });
+      const stream = () => page.streams.at(-1), shows = number => page.html(place).includes(number);
+      await stream().accept();
+      await stream().refuse();
+      const refused = await sell();
+      await soldOut(true);
+      await page.wait(60);
+      await stream().accept();
+      assert.ok(shows(refused), `${route} 被拒絕後重新接上，要補上這段時間的訂單`);
+      if (menu) assert.match(page.html(menu), /今日售完<\/span>/, `${route} 的菜單也要更新`);
+      await soldOut(false);
+      // 中途斷線時瀏覽器會自己重連，同樣要補上
+      const { length } = page.streams;
+      await stream().drop();
+      const dropped = await sell();
+      await page.wait(60);
+      assert.equal(page.streams.length, length, '瀏覽器會自己重連時，不可以再多開一條');
+      await stream().accept();
+      assert.ok(shows(dropped), `${route} 斷線後重新接上，要補上這段時間的訂單`);
+      // 接上了但資料讀不到（伺服器還在忙）：不可以停在舊資料，過幾秒再試一次
+      await stream().drop();
+      const unread = await sell();
+      await page.run("network = fetch; fetch = async () => { throw new TypeError('連不上') }");
+      await stream().accept();
+      assert.ok(!shows(unread), route);
+      await page.run('fetch = network');
+      await page.wait(60);
+      await stream().accept();
+      assert.ok(shows(unread), `${route} 讀取失敗後要再試一次`);
+    }
+    await stop(shop);
+  });
+
+  await t.test('catching up loses neither new notices nor unsaved settings', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'catch-up.db') });
+    const cookie = await login(shop), page = await openPage('/boss', { url: shop.url, cookie });
+    const again = async () => { await page.streams[0].drop(); await page.streams[0].accept(); };
+    await page.streams[0].accept();
+    // 老闆改到一半的設定還沒儲存：店裡的設定沒有變，就不動表單
+    await page.run("$('#setForm').slotCapacity.value = '7'");
+    await again();
+    assert.equal(await page.run("$('#setForm').slotCapacity.value"), '7');
+    // 別台裝置改了設定，才換成新的
+    const settings = (await api('/api/boss/settings', { instance: shop, cookie })).value;
+    await api('/api/boss/settings', { instance: shop, cookie, method: 'PUT', body: { ...settings, slotCapacity: 12 } });
+    await again();
+    assert.equal(await page.run("$('#setForm').slotCapacity.value"), 12);
+    // 資料讀到一半又來了一張新訂單：先讀到的資料裡沒有它，不可以把它蓋掉
+    await page.run(`network = fetch; fetch = async (address, options) => {
+      const response = await network(address, options);
+      if (address === '/api/boss/orders') await new Promise(done => { release = done; });
+      return response;
+    }`);
+    await again();
+    const order = (await api('/api/pos/orders', { instance: shop, cookie, body: counter(), status: 201 })).value;
+    await page.streams[0].receive('order', order);
+    await page.run('release()');
+    assert.ok(page.html('#lMaking').includes(order.number));
+    await stop(shop);
+  });
+
+  await t.test('leaving a page closes its live updates, coming back opens them and catches up', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'leave.db') });
+    const cookie = await login(shop);
+    const sell = async () => (await api('/api/pos/orders', { instance: shop, cookie, body: counter(), status: 201 })).value.number;
+    for (const [route, place] of [['/boss', '#lMaking'], ['/pos', '#todayList'], ['/bill', '#bill']]) {
+      const page = await openPage(route, { url: shop.url, cookie });
+      await page.back(false);   // 頁面第一次載入完成
+      assert.equal(page.streams.length, 1, `${route} 打開時只需要一條連線`);
+      await page.streams[0].accept();
+      if (route === '/pos') await page.run(`setDining('內用'); $('#remark').value = '不要切';
+        for (let i = 0; i < 2; i++) addLine({ type: 'item', ref: 4, choices: { 冰塊: ['少冰'], 甜度: ['無糖'] } })`);
+      const ticket = () => page.run("[$('#lines')?.innerHTML, $('#total')?.textContent, $('#remark')?.value, typeof dining === 'string' && dining].join()");
+      const before = await ticket();
+      // 瀏覽器會保留離開的頁面，連線沒有關就會一直占著，下一頁可能連不上
+      await page.leave();
+      assert.equal(page.streams[0].readyState, 2, `${route} 離開後連線要關閉`);
+      const number = await sell();
+      await page.wait(600);
+      assert.equal(page.streams.length, 1, `${route} 離開後不可以自己重連`);
+      await page.back();
+      assert.equal(page.streams.length, 2, `${route} 回來後要重新連線`);
+      await page.streams[1].accept();
+      assert.ok(page.html(place).includes(number), `${route} 要補上離開期間的訂單`);
+      assert.equal(await ticket(), before, '點到一半的內容要留著');
+      if (route === '/pos') assert.match(before, /奶茶[\s\S]*少冰、無糖[\s\S]*\$50,不要切,內用$/);
+      // 還在等待重連時離開，也不可以在離開後連線
+      await page.streams[1].refuse();
+      await page.leave();
+      await page.wait(600);
+      assert.equal(page.streams.length, 2, `${route} 離開後不可以自己重連`);
+      await page.back();
+      await page.wait(600);
+      assert.equal(page.streams.length, 3, `${route} 回來後只需要一條連線`);
+    }
+    await stop(shop);
+  });
+
+  await t.test('a daily bill left in the background holds no connection and catches up when shown again', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'background.db') });
+    const cookie = await login(shop);
+    const sell = async () => (await api('/api/pos/orders', { instance: shop, cookie, body: counter(), status: 201 })).value.number;
+    const page = await openPage('/bill', { url: shop.url, cookie });
+    const states = () => page.streams.map(s => s.readyState);   // 每條連線：0 正在連、1 已接上、2 已關閉
+    await page.streams[0].accept();
+    // 開了沒關的帳單分頁如果各占一條連線，占滿 6 條後，連 POS 都不能操作
+    await page.hide();
+    assert.deepEqual(states(), [2], '切到背景就要關閉');
+    const first = await sell();
+    await page.back(false);   // 第一次載入完成的事件可能這時才來
+    await page.wait(600);
+    assert.deepEqual(states(), [2], '在背景不可以自己重連');
+    await page.show();
+    assert.deepEqual(states(), [2, 0], '切回來要重新連線');
+    await page.streams[1].accept();
+    assert.ok(page.html('#bill').includes(first), '要補上在背景時的訂單');
+    // 還在等待重連時切到背景，也不可以在背景連線
+    await page.streams[1].refuse();
+    await page.hide();
+    const second = await sell();
+    await page.wait(600);
+    assert.deepEqual(states(), [2, 2], '在背景不可以自己重連');
+    await page.show();
+    await page.wait(600);
+    assert.deepEqual(states(), [2, 2, 0], '切回來只需要一條連線');
+    await page.streams[2].accept();
+    assert.ok(page.html('#bill').includes(second), '要補上在背景時的訂單');
+    // 在前景時照常即時更新
+    const third = await sell();
+    await page.streams[2].receive('order', {});
+    assert.ok(page.html('#bill').includes(third));
+    await stop(shop);
+  });
+
+  await t.test('a daily bill opened in the background connects only once it is shown', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'behind.db') });
+    const cookie = await login(shop);
+    const page = await openPage('/bill', { url: shop.url, cookie, background: true });
+    await page.back(false);
+    await page.wait(600);
+    assert.equal(page.streams.length, 0, '還沒有人看，不需要連線');
+    const { number } = (await api('/api/pos/orders', { instance: shop, cookie, body: counter(), status: 201 })).value;
+    await page.show();
+    assert.equal(page.streams.length, 1);
+    await page.streams[0].accept();
+    assert.ok(page.html('#bill').includes(number), '要補上打開之後的訂單');
+    await stop(shop);
+  });
+
+  await t.test('the boss page and the POS keep receiving orders in the background', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'listening.db') });
+    const cookie = await login(shop);
+    for (const [route, place] of [['/boss', '#lMaking'], ['/pos', '#todayList']]) {
+      const page = await openPage(route, { url: shop.url, cookie });
+      await page.streams[0].accept();
+      await page.hide();
+      const order = (await api('/api/pos/orders', { instance: shop, cookie, body: counter(), status: 201 })).value;
+      await page.streams[0].receive('order', order);
+      assert.ok(page.html(place).includes(order.number), `${route} 在背景也要收到訂單`);
+      await page.show();
+      assert.deepEqual(page.streams.map(s => s.readyState), [1], `${route} 切換分頁時連線不可以中斷`);
+    }
+    await stop(shop);
+  });
+
+  await t.test('live updates closed on purpose never come back', async () => {
+    const shop = await start({ DATA_FILE: path.join(scratch, 'closed.db') });
+    const cookie = await login(shop);
+    for (const [when, act] of [
+      ['已經接上', () => {}],
+      ['等待重連', page => page.streams[0].refuse()],
+      ['離開頁面後', page => page.leave()],
+      ['重新讀取到一半', async page => {
+        await page.streams[0].drop();
+        await page.run("fetch = () => new Promise((_, fail) => { release = () => fail(new TypeError('連不上')); })");
+        await page.streams[0].accept();
+      }],
+    ]) {
+      const page = await openPage('/boss', { url: shop.url, cookie });
+      await page.run('release = () => {}');
+      await page.streams[0].accept();
+      await act(page);
+      await page.run('es.close()');
+      await page.run('release()');
+      await page.wait(600);
+      await page.leave();
+      await page.back();
+      await page.wait(600);
+      assert.deepEqual(page.streams.map(s => s.readyState), [2], `${when}主動關閉，不可以再重連`);
+    }
+    // 今日帳單的連線還會跟著切換分頁開關，主動關閉後同樣不可以再連。沒有登入時頁面自己不會連線，由測試開一條
+    for (const [when, act] of [['接上後', page => page.streams[0].accept()], ['等待重連', page => page.streams[0].refuse()], ['切到背景後', page => page.hide()]]) {
+      const page = await openPage('/bill', { url: shop.url });
+      await page.run('live = connectEvents({}, async () => {}, { pauseInBackground: true })');
+      await act(page);
+      await page.run('live.close()');
+      await page.hide();
+      await page.show();
+      await page.leave();
+      await page.back();
+      await page.wait(600);
+      assert.deepEqual(page.streams.map(s => s.readyState), [2], `今日帳單${when}主動關閉，不可以再重連`);
+    }
+    const behind = await openPage('/bill', { url: shop.url, background: true });
+    await behind.run('connectEvents({}, async () => {}, { pauseInBackground: true }).close()');
+    await behind.show();
+    assert.equal(behind.streams.length, 0, '在背景還沒連線就關閉，切過去也不可以連');
+    await stop(shop);
+  });
+
   await t.test('menu expansion adds the full sample menu', async () => {
     const file = path.join(scratch, 'menu.db');
     const expand = (...args) => {
@@ -198,6 +492,7 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
       return JSON.parse(run.stdout);
     };
     await stop(await start({ DATA_FILE: file }));
+    downgrade(file);
     const before = fs.readFileSync(file);
     assert.equal(expand().menuCount, 20);
     assert.ok(before.equals(fs.readFileSync(file)), '預覽時不可寫入');
@@ -205,6 +500,45 @@ test('simple version keeps everything in one SQLite file and serves the shop onl
     assert.deepEqual(expand('--apply').added, [], '重複執行不可加出同名餐點');
     const state = await saved(file);
     assert.deepEqual([state.menu.length, state.combos.length, state.users.length], [20, 4, 1]);
+  });
+
+  await t.test('reading only recent orders never loses the older ones', async () => {
+    const file = path.join(scratch, 'old.db');
+    await stop(await start({ DATA_FILE: file }));
+    const storage = new SqliteStorage({ file });
+    await storage.initialize();
+    try {
+      await fillOldOrders(storage);
+      await checkPartialSave(storage);
+    } finally { await storage.close(); }
+  });
+
+  await t.test('orders from long ago still count everywhere and can be handled, without being read every time', async () => {
+    const file = path.join(scratch, 'old.db'), before = await saved(file);
+    const shop = await start({ DATA_FILE: file, ...MONTH_END }, COUNTED), cookie = await login(shop);
+    const call = async (route, more) => (await api(route, { instance: shop, cookie, ...more })).value;
+    await call('/api/me');
+    assert.deepEqual(await loaded(shop), { orders: 4, ratings: 0 }, '兩張沒有結束的，加上兩張 30 天內未取餐的');
+    await checkReports(call);
+    assert.deepEqual(await loaded(shop), { orders: 4, ratings: 0 });
+    await checkByNumber(call);
+    await stop(shop);
+    checkOnlyTouched(before, await saved(file));
+  });
+
+  await t.test('orders from long ago survive the data.json import, the sample menu tool and a restart', async () => {
+    const before = await saved(path.join(scratch, 'old.db'));
+    const overrides = { DATA_FILE: path.join(scratch, 'old-json.db'), LEGACY_DATA_FILE: path.join(scratch, 'old.json'), ...MONTH_END };
+    fs.writeFileSync(overrides.LEGACY_DATA_FILE, JSON.stringify({ ...before, seq: {} }));   // 舊檔的編號不能相信，要看實際的訂單
+    await stop(await start(overrides));
+    const menu = spawnSync(process.execPath, [path.join(root, 'database/expand-menu.js'), '--apply'], { cwd: root, env: environment(overrides), encoding: 'utf8' });
+    assert.equal(menu.status, 0, menu.stderr);
+    const shop = await start(overrides);
+    assert.equal((await api('/api/pos/orders', { instance: shop, cookie: await login(shop), body: counter(), status: 201 })).value.id, 533);
+    await stop(shop);
+    const after = await saved(overrides.DATA_FILE);
+    assert.equal(after.menu.length, 20);
+    assert.deepEqual([after.orders.pop().id, contents(after)], [533, contents(before)]);
   });
 
   await t.test('opens to tablets only with a real password and hides the sample one', async () => {

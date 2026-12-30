@@ -65,6 +65,7 @@
 let me = null, data = null, cart = [], myOrders = [], es = null, loginMode = 'login', rateOrder = null;
 let remark = '';             // 訂單備註，重畫購物車時保留
 const REMARK_MAX = 50;
+let dining = '外帶';          // 內用或外帶，重畫購物車時保留
 
 // ─────────── 初始化 ───────────
 async function init() {
@@ -255,10 +256,13 @@ function renderCart() {
   const typingRemark = ae && ae.id === 'remarkIn' ? [ae.selectionStart, ae.selectionEnd] : null;
   $('#cart').innerHTML = `
     <h2 style="font-size:1.05rem;margin-bottom:6px">我的訂單</h2>
+    ${me?.blocked ? `<div class="err" style="margin:0 0 8px">${esc(me.blocked)}</div>` : ''}
     ${cart.length ? cart.map((c, i) => { const x = lineCalc(c); return `
       <div class="line"><div>${esc(x.name)}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}<div class="muted">${money(x.unit)}</div></div>
       <div class="qty"><button class="ghost" onclick="chg(${i},-1)">−</button>${c.qty}<button class="ghost" onclick="chg(${i},1)">＋</button></div></div>`; }).join('')
     : '<p class="muted">點選餐點加入訂單</p>'}
+    ${cart.length ? `<div class="field-name" id="diningLabel">用餐方式</div>
+    <div class="chips" role="radiogroup" aria-labelledby="diningLabel">${['外帶', '內用'].map((v) => `<label class="chip"><input type="radio" name="dining" value="${v}"${v === dining ? ' checked' : ''} onchange="dining = this.value"><span>${v}</span></label>`).join('')}</div>` : ''}
     <label>預定取餐時間</label>
     ${open.length ? `<select id="pickSel">${slots.map((x) => `<option value="${x.time}" ${x.none ? 'disabled' : ''} ${x.time === prevPick ? 'selected' : ''}>${slotLabel(x)}</option>`).join('')}</select>
     ${data.shop.slotCapacity ? `<div class="muted">店裡每 ${data.shop.slotMinutes} 分鐘最多做 ${data.shop.slotCapacity} 份，選到額滿的時間會自動往後排</div>` : ''}`
@@ -268,7 +272,7 @@ function renderCart() {
     <input id="remarkIn" maxlength="${REMARK_MAX}" placeholder="例如：不要切、袋子分開裝" value="${esc(remark)}" oninput="remark = this.value; $('#remarkCount').textContent = this.value.length" aria-describedby="remarkHelp">
     <div class="muted remark-help" id="remarkHelp"><span>店家接單時會看到</span><span><span id="remarkCount">${remark.length}</span>/${REMARK_MAX}</span></div>` : ''}
     <div id="totals"></div>
-    <button style="width:100%" id="btnSubmit" ${cart.length && open.length ? '' : 'disabled'}>${me ? '送出訂單' : '登入後送出訂單'}</button>
+    <button style="width:100%" id="btnSubmit" ${cart.length && open.length && !me?.blocked ? '' : 'disabled'}>${me ? '送出訂單' : '登入後送出訂單'}</button>
     <div class="err hidden" id="cartErr"></div>`;
   $('#btnSubmit').onclick = review;
   // 購物車每分鐘會重畫一次；顧客正在打備註時，把游標放回原位
@@ -278,11 +282,14 @@ function renderCart() {
   $('#cartBar').classList.toggle('show', n > 0 && !cartInView && !$('#view-menu').classList.contains('hidden'));
   $('#cartBar').innerHTML = `<span>查看訂單（${n} 項）</span><span>${money(sub)}</span>`;
 }
+// 沒有線上付款，要說清楚什麼時候付錢；點數付清就不用再付
+const payNote = (total) => (total ? '取餐時到櫃檯付款' : '點數已全額折抵，不用付款');
 function usedPoints() { const v = Math.floor(Number($('#ptsIn')?.value || 0)); const max = Number($('#ptsIn')?.max || 0); return Math.max(0, Math.min(v, max)); }
 function renderTotals() {
   const sub = subtotal(), used = usedPoints(), tot = sub - used;
   $('#totals').innerHTML = `${used ? `<div class="spread muted"><span>點數折抵</span><span>−${money(used)}</span></div>` : ''}
     <div class="total"><span>合計</span><span>${money(tot)}</span></div>
+    ${cart.length ? `<p class="muted" style="margin-top:-6px">付款方式：${payNote(tot)}</p>` : ''}
     ${me && me.role === 'customer' && tot ? `<p class="muted" style="margin-top:-6px">取餐後可獲得 ${Math.floor(tot / data.shop.pointRate)} 點（每 ${data.shop.pointRate} 元 1 點）</p>` : ''}`;
 }
 function chg(i, d) { cart[i].qty += d; if (cart[i].qty <= 0) cart.splice(i, 1); else cart[i].qty = Math.min(20, cart[i].qty); renderCart(); }
@@ -295,11 +302,13 @@ function review() {
   $('#confirmBody').innerHTML = cart.map((c) => { const x = lineCalc(c); return `<div class="line"><span>${esc(x.name)} x ${c.qty}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}</span><span>${money(x.unit * c.qty)}</span></div>`; }).join('')
     + (used ? `<div class="line"><span>點數折抵</span><span>−${money(used)}</span></div>` : '')
     + `<div class="total"><span>合計</span><span>${money(sub - used)}</span></div>`
+    + `<p>用餐方式：<b>${esc(dining)}</b></p>`
     + (pickChoice().shift
       ? `<p>預定取餐時間：<b>${esc(pickChoice().shift)}</b></p><p class="remark">你選的 ${esc(pickChoice().time)} 已經滿了，會改成 ${esc(pickChoice().shift)} 取餐，多等 ${pickChoice().wait} 分鐘。可以接受再按「確認送出」。</p>`
       : `<p>預定取餐時間：<b>${esc($('#pickSel').value)}</b></p>`)
+    + `<p>付款方式：<b>${payNote(sub - used)}</b></p>`
     + (remark.trim() ? `<p>訂單備註：${esc(remark.trim())}</p>` : '')
-    + `<p class="muted">送出後需等待店家接單，接單後會產生取餐號碼並通知你。</p>`;
+    + `<p class="muted">送出後需等待店家接單，接單後會產生取餐號碼並通知你。請記得來取餐，${data.shop.noShow.days} 天內 ${data.shop.noShow.max} 次沒有來取餐，會暫停線上點餐。</p>`;
   $('#dlgConfirm').showModal();
 }
 $('#cBack').onclick = () => $('#dlgConfirm').close();
@@ -308,7 +317,7 @@ $('#cOk').onclick = async () => {
   askNotifyPermission();
   try {
     const items = cart.map(({ type, ref, choices, parts, qty }) => ({ type, ref, choices, parts, qty }));
-    const o = await api('/api/orders', { method: 'POST', body: { requestKey: requestKeyFor([items, remark.trim()]), items, pickupTime: pickChoice().shift || $('#pickSel').value, requestedTime: pickChoice().shift ? pickChoice().time : undefined, usePoints: usedPoints(), remark: remark.trim() } });
+    const o = await api('/api/orders', { method: 'POST', body: { requestKey: requestKeyFor([items, dining, remark.trim()]), items, dining, pickupTime: pickChoice().shift || $('#pickSel').value, requestedTime: pickChoice().shift ? pickChoice().time : undefined, usePoints: usedPoints(), remark: remark.trim() } });
     orderSent();
     cart = []; remark = '';
     $('#dlgConfirm').close();
@@ -324,7 +333,24 @@ $('#cOk').onclick = async () => {
 };
 
 // ─────────── 我的訂單 ───────────
-async function loadOrders() { if (me && me.role === 'customer') { myOrders = await api('/api/my/orders'); renderOrders(); } }
+// 訂單狀態和畫面上的不同時通知顧客
+function announce(o) {
+  const old = myOrders.find((x) => x.id === o.id);
+  if (!old || old.status === o.status) return;
+  if (o.status === '已接單') notify('店家已接單', `取餐號碼 ${o.number}，預計 ${o.pickupTime} 取餐`);
+  else if (o.status === '製作完成') notify('餐點完成，請取餐', `取餐號碼 ${o.number}`);
+  else if (o.status === '已拒絕') notify('訂單被拒絕', o.rejectReason, 'bad');
+  else if (o.noShowAt) notify('訂單標記為未取餐', `取餐號碼 ${o.number}，${o.cancelReason}`, 'bad');
+  else if (o.status === '已取消' && o.cancelReason) notify('訂單已自動取消', o.cancelReason, 'bad');
+  else if (o.status === '已取消' && old.status !== '待接單') notify('店家已取消訂單', `訂單 #${o.id}`, 'bad');
+}
+async function loadOrders() {
+  if (!me || me.role !== 'customer') return;
+  const latest = await api('/api/my/orders');
+  latest.forEach(announce);
+  myOrders = latest;
+  renderOrders();
+}
 function progress(s) {
   const steps = ['待接單', '已接單', '製作完成', '已取餐'];
   const i = steps.indexOf(s);
@@ -338,7 +364,7 @@ function renderOrders() {
     <div class="order" id="o${o.id}">
       <div class="spread">
         <div>${o.number ? `<div class="muted">取餐號碼</div><div class="num">${esc(o.number)}</div>` : `<div class="muted">訂單 #${o.id}</div>`}</div>
-        <div style="text-align:right">${statusTag(o.status)}<div class="muted">${o.date === data.shop.date ? '今天' : esc(o.date.slice(5).replace('-', '/'))} ${esc(o.pickupTime)} 取餐</div>${o.requestedTime ? `<div class="muted">原選 ${esc(o.requestedTime)}，尖峰順延</div>` : ''}</div>
+        <div style="text-align:right">${statusTag(o)}<div class="muted">${o.date === data.shop.date ? '今天' : esc(o.date.slice(5).replace('-', '/'))} ${esc(o.pickupTime)} 取餐${o.dining ? `・${esc(o.dining)}` : ''}</div>${o.requestedTime ? `<div class="muted">原選 ${esc(o.requestedTime)}，尖峰順延</div>` : ''}</div>
       </div>
       ${progress(o.status)}
       <div style="margin-top:8px">${o.items.map(lineText).join('<br>')}</div>
@@ -466,20 +492,17 @@ function afterLogin(fresh) {
   if (es) es.close();
   es = connectEvents({
     order: (o) => {
-      const old = myOrders.find((x) => x.id === o.id);
-      if (old && old.status !== o.status) {
-        if (o.status === '已接單') notify('店家已接單', `取餐號碼 ${o.number}，預計 ${o.pickupTime} 取餐`);
-        else if (o.status === '製作完成') notify('餐點完成，請取餐', `取餐號碼 ${o.number}`);
-        else if (o.status === '已拒絕') notify('訂單被拒絕', o.rejectReason, 'bad');
-        else if (o.status === '已取消' && o.cancelReason) notify('訂單已自動取消', o.cancelReason, 'bad');
-        else if (o.status === '已取消' && old.status !== '待接單') notify('店家已取消訂單', `訂單 #${o.id}`, 'bad');
-      }
+      announce(o);
       const i = myOrders.findIndex((x) => x.id === o.id);
       if (i >= 0) myOrders[i] = o; else myOrders.unshift(o);
       renderOrders();
     },
     me: (u) => { me = u; renderUser(); renderCart(); },
     menu: () => loadMenu().then(renderCart),
+  }, async () => {
+    me = await api('/api/me');
+    await loadMenu(); await loadOrders();
+    renderUser(); renderCart();
   });
 }
 

@@ -27,9 +27,13 @@ const SESSION_MS = 7 * 24 * 3600 * 1000;   // 登入保留 7 天
 const MIN_LEAD = 15;                       // 取餐時間至少在下單後 15 分鐘
 const SLOT_MIN = 15;                       // 取餐時段容量以每 15 分鐘為一個時段
 const SLOT_CAP_MAX = 200;                  // 每個時段最多可設定的份數
+const DINING = ['內用', '外帶'], PAY_METHODS = ['現金', '行動支付'];   // 線上與現場共用，資料庫也只接受這些值
+const NO_SHOW = { wait: 30, days: 30, max: 3 };   // 過取餐時間 30 分鐘才能標記未取餐；30 天內滿 3 次就暫停線上點餐
 const MAX_PENDING = 5;                     // 每位顧客最多同時有幾張待接單的訂單
 const MAX_STREAMS = 20;                    // 每個帳號最多同時開幾個即時通知連線
 const MAX_QUEUE = 200;                     // 排隊處理的請求上限，超過先請對方稍後再試
+const LOGIN_WAIT = 10 * 1000;              // 第三方登入最多等對方 10 秒
+const MAX_LOGINS = 20;                     // 同時在等第三方回應的登入數上限
 const requests = new RateLimiter(600, 60 * 1000);             // 每個來源每分鐘 600 次
 const registrations = new RateLimiter(30, 10 * 60 * 1000);    // 每個來源 10 分鐘內註冊 30 個帳號；同一個 Wi-Fi 的人會共用來源
 let simple = false;                        // 簡單版：只在店內使用，沒有顧客頁
@@ -42,6 +46,8 @@ const S = {
 };
 const ACTIVE_SALE = [S.ACCEPTED, S.READY, S.PICKED];   // 算進銷售的狀態
 const FINAL = [S.PICKED, S.REJECTED, S.CANCELLED];
+// 未取餐是已取消的一種，另外用 noShowAt 記下時間，統計和帳單才分得開
+const statusOf = (o) => (o.noShowAt ? '未取餐' : o.status);
 
 // 客製選項群組：one＝單選必選、maybe＝單選可不選、many＝複選。每個選項可以加價。
 const GROUP_TYPES = ['one', 'maybe', 'many'];
@@ -74,13 +80,13 @@ function shopState() {
     date, now: minutes, open: s.open, close: s.close, accepting: s.accepting,
     canOrder: !reason, reason, earliestPickup: reason ? null : toHHMM(earliest),
     pointRate: s.pointRate, minLead: MIN_LEAD,
-    slotCapacity: s.slotCapacity || 0, slotMinutes: SLOT_MIN,
+    slotCapacity: s.slotCapacity || 0, slotMinutes: SLOT_MIN, noShow: NO_SHOW,
   };
 }
 
 // ───────────────────────── 資料存取 ─────────────────────────
 let storage;   // 啟動時依設定建立 PostgreSQL 或 SQLite 版
-let db;
+let db;        // 這個請求讀到的資料；orders 只有 recentOrders() 說的那些，ratings 是空的
 let dirty = false;
 let pendingEvents = null;
 let stateQueue = Promise.resolve();
@@ -88,6 +94,9 @@ let waiting = 0;   // 正在處理與排隊中的請求數
 const nextId = (k) => ++db.seq[k];
 // 原路由只需標示變更；真正提交在整個請求成功後統一進行。
 function save() { dirty = true; }
+// 平常只讀今天以後的、還沒結束的，以及還在計算期間內的未取餐訂單，訂單累積再多也不會變慢。
+// 更早的訂單和所有評價用到時才向 storage 查；報表的數量和金額由資料庫加總。
+const recentOrders = () => ({ today: taipeiNow().date, since: new Date(Date.now() - NO_SHOW.days * 86400000).toISOString() });
 function withState(action) {
   waiting++;
   const task = stateQueue.then(async () => {
@@ -96,7 +105,7 @@ function withState(action) {
     pendingEvents = [];
     try {
       const result = await storage.transaction(async client => {
-        db = await storage.load(client);
+        db = await storage.load(client, recentOrders());
         previous = structuredClone(db);
         const value = await action(client);
         if (dirty) await storage.save(client, db, previous);
@@ -164,7 +173,7 @@ function seed() {
 async function importExisting(client) {
   if (storage.kind === 'postgres' && fs.existsSync(shopFile())) {
     const source = new SqliteStorage({ file: shopFile() });
-    await source.initialize();
+    await source.initialize({ upgrade: false });
     try {
       const state = await source.load();
       if (state) {
@@ -216,7 +225,23 @@ async function load(client) {
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 }
 
-const publicUser = (u) => u && ({ id: u.id, username: u.username, name: u.name, role: u.role, points: u.points, provider: u.provider });
+// 還在計算期間內的未取餐訂單，從最早的排起
+function noShows(user) {
+  const since = Math.max(Date.now() - NO_SHOW.days * 86400000, user.noShowClearedAt ? Date.parse(user.noShowClearedAt) : 0);
+  return db.orders.filter((o) => o.userId === user.id && Date.parse(o.noShowAt) > since).sort((a, b) => Date.parse(a.noShowAt) - Date.parse(b.noShowAt));
+}
+// 未取餐太多次就暫停線上點餐：回傳恢復的時間（例如 01/31 08:45），沒有暫停就是空字串
+function pausedUntil(user) {
+  const first = noShows(user).at(-NO_SHOW.max);   // 這一次過期後，次數就會低於上限
+  if (!first) return '';
+  const until = new Date(Date.parse(first.noShowAt) + NO_SHOW.days * 86400000);
+  return until.toLocaleString('sv-SE', { timeZone: 'Asia/Taipei', dateStyle: 'short', timeStyle: 'short' }).slice(5).replace('-', '/');   // sv-SE 的格式是 2030-01-31 08:45
+}
+function blockedReason(user) {
+  const until = pausedUntil(user);
+  return until && `最近 ${NO_SHOW.days} 天有 ${NO_SHOW.max} 次沒有來取餐，線上點餐暫停到 ${until}。可以到店裡點餐，想提早恢復請聯絡店家。`;
+}
+const publicUser = (u) => u && ({ id: u.id, username: u.username, name: u.name, role: u.role, points: u.points, provider: u.provider, blocked: blockedReason(u) });
 
 // ───────────────────────── 工具 ─────────────────────────
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -262,6 +287,7 @@ const int = (v, min, max, label) => {
   if (!Number.isInteger(n) || n < min || n > max) fail(400, `${label}需為 ${min}–${max} 的整數`);
   return n;
 };
+const oneOf = (list, value, message) => (list.includes(value) ? value : fail(400, message));
 const photoPath = (v) => {
   const s = String(v || '');
   if (s && !/^\/uploads\/[a-f0-9]{24}\.(png|jpg|webp|gif)$/.test(s)) fail(400, '照片路徑不正確');
@@ -298,17 +324,26 @@ function refund(o, { deductEarned = false } = {}) {
   if (deductEarned && o.pointsEarned) { delta -= o.pointsEarned; o.pointsEarned = 0; }
   if (delta) { u.points = Math.max(0, u.points + delta); emitUser(u); }
 }
-function getOrder(id) { return db.orders.find((o) => o.id === Number(id)) || fail(404, '找不到訂單'); }
+// 最近的訂單已經讀進來了，更早的另外查。查到的放進 db.orders，修改後才會一起存檔。
+async function getOrder(c) {
+  const id = Number(c.params.id);
+  const recent = db.orders.find((o) => o.id === id);
+  if (recent) return recent;
+  const older = Number.isInteger(id) && id > 0 && id <= db.seq.order && await storage.orderById(c.client, id);
+  if (!older) fail(404, '找不到訂單');
+  db.orders.push(older);
+  return older;
+}
 // 今日售完：soldOutDate 等於今天（台北時區）才算售完，隔天自動恢復，不用老闆手動改回來
 const isSoldOut = (m, today = taipeiNow().date) => !!m && m.soldOutDate === today;
 
-// 取餐時段容量：每 15 分鐘一個時段。單品 1 個算 1 份，套餐 1 個也算 1 份；已拒絕、已取消的訂單不佔名額。
+// 取餐時段容量：每 15 分鐘一個時段。單品 1 個算 1 份，套餐 1 個也算 1 份；已拒絕、已取消的訂單不佔名額，未取餐的已經做了，仍然要算。
 const slotStart = (min) => Math.floor(min / SLOT_MIN) * SLOT_MIN;
 const orderPortions = (items) => items.reduce((s, l) => s + l.qty, 0);
 function slotLoad(date) {
   const load = {};
   for (const o of db.orders) {
-    if (o.date !== date || o.status === S.REJECTED || o.status === S.CANCELLED) continue;
+    if (o.date !== date || [S.REJECTED, S.CANCELLED].includes(statusOf(o))) continue;
     const key = toHHMM(slotStart(toMin(o.pickupTime)));
     load[key] = (load[key] || 0) + orderPortions(o.items);
   }
@@ -376,22 +411,37 @@ function recordLoginFail(key) {
   else f.count++;
 }
 
-function ratingSummary() {
+async function ratingSummary(client) {
   const out = {};
-  for (const r of db.ratings) {
+  for (const r of await storage.ratingTotals(client)) {
     const s = out[r.ref] || (out[r.ref] = { sum: 0, count: 0, dist: [0, 0, 0, 0, 0, 0] });
-    s.sum += r.stars; s.count++; s.dist[r.stars]++;
+    s.sum += r.stars * r.count; s.count += r.count; s.dist[r.stars] += r.count;
   }
   for (const s of Object.values(out)) { s.avg = Math.round((s.sum / s.count) * 10) / 10; delete s.sum; }
   return out;
 }
-function salesBy(orders) {
+const monthOf = (date) => [`${date.slice(0, 7)}-01`, `${date.slice(0, 7)}-31`];
+// 一段日期裡各餐點賣出的份數和金額，份數多的在前；份數相同時，先賣出的在前
+async function salesBy(client, from, to) {
   const out = {};
-  for (const o of orders) for (const l of o.items) {
-    const ref = `${l.type}:${l.ref}`;
-    const s = out[ref] || (out[ref] = { ref, name: l.name, qty: 0, revenue: 0 });
-    s.qty += l.qty; s.revenue += l.price * l.qty;
+  for (const l of await storage.itemTotals(client, from, to)) {
+    if (!ACTIVE_SALE.includes(l.status)) continue;
+    const s = out[l.ref] || (out[l.ref] = { ref: l.ref, qty: 0, revenue: 0 });
+    s.qty += l.qty; s.revenue += l.revenue;
   }
+  return Object.values(out).sort((a, b) => b.qty - a.qty);
+}
+// 把 storage.orderTotals() 的結果合成一份摘要；allOrders 和 statusCounts 包含不算銷售的訂單
+function summarize(totals) {
+  const out = { orders: 0, revenue: 0, avgOrder: 0, pointsUsed: 0, allOrders: 0, statusCounts: {} };
+  for (const t of totals) {
+    const status = statusOf({ status: t.status, noShowAt: t.missed });
+    out.statusCounts[status] = (out.statusCounts[status] || 0) + t.orders;
+    out.allOrders += t.orders;
+    if (!ACTIVE_SALE.includes(t.status)) continue;
+    out.orders += t.orders; out.revenue += t.revenue; out.pointsUsed += t.points;
+  }
+  if (out.orders) out.avgOrder = Math.round(out.revenue / out.orders);
   return out;
 }
 function refInfo(ref) {
@@ -403,10 +453,11 @@ function refInfo(ref) {
 
 // ───────────────────────── 路由 ─────────────────────────
 const routes = [];
-function route(method, pattern, handler, auth = null) {
+// handler 在資料庫交易裡執行，而交易是一個接一個處理的；要等外部服務的工作放在 before，先做完再進交易。
+function route(method, pattern, handler, auth = null, before = null) {
   const keys = [];
   const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
-  routes.push({ method, re, keys, handler, auth });
+  routes.push({ method, re, keys, handler, auth, before });
 }
 
 // 只有線上版才有的功能：顧客帳號、線上下單、評價與第三方登入。簡單版一律拒絕。
@@ -449,11 +500,10 @@ route('POST', '/api/logout', (c) => {
 });
 
 // 菜單（任何人可看）
-route('GET', '/api/menu', () => {
+route('GET', '/api/menu', async (c) => {
   const st = shopState();
-  const month = st.date.slice(0, 7);
-  const sales = Object.values(salesBy(db.orders.filter((o) => o.date.startsWith(month) && ACTIVE_SALE.includes(o.status))));
-  const popular = sales.filter((s) => s.qty > 0).sort((a, b) => b.qty - a.qty).slice(0, 3).map((s) => s.ref);
+  const sales = await salesBy(c.client, ...monthOf(st.date));
+  const popular = sales.filter((s) => s.qty > 0).slice(0, 3).map((s) => s.ref);
   return {
     shop: { ...st, slotLoad: st.slotCapacity ? slotLoad(st.date) : {} },
     menu: db.menu.filter((m) => m.available).map((m) => ({ ...m, soldOut: isSoldOut(m, st.date) })),
@@ -461,14 +511,15 @@ route('GET', '/api/menu', () => {
       const contents = c.items.map((i) => { const m = db.menu.find((x) => x.id === i.ref) || {}; return { ...i, name: m.name || '?', groups: m.groups || [], soldOut: isSoldOut(m, st.date) }; });
       return { ...c, contents, soldOut: contents.some((x) => x.soldOut) };   // 套餐內任一項售完，整個套餐就不能點
     }),
-    ratings: ratingSummary(),
+    ratings: await ratingSummary(c.client),
     popular,
   };
 });
 
-route('GET', '/api/ratings/:ref', (c) => {
+route('GET', '/api/ratings/:ref', async (c) => {
   const ref = decodeURIComponent(c.params.ref);
-  return db.ratings.filter((r) => r.ref === ref).slice(-30).reverse().map((r) => ({
+  if (!/^(item|combo):\d+$/.test(ref)) return [];   // 不是餐點就不用查，有些字元資料庫也不接受
+  return (await storage.ratingsOf(c.client, ref, 30)).map((r) => ({
     stars: r.stars, comment: r.comment, createdAt: r.createdAt,
     name: ((db.users.find((u) => u.id === r.userId) || {}).name || '顧客').replace(/^(.).*$/, '$1**'),
   }));
@@ -508,16 +559,18 @@ function readRequestKey(raw) {
   if (typeof raw !== 'string' || !/^[a-f0-9]{32}$/.test(raw)) fail(400, '送單編號不正確，請重新整理頁面');
   return raw;
 }
-function sentBefore(user, requestKey) {
-  const o = requestKey && db.orders.find((x) => x.userId === user.id && x.requestKey === requestKey);
+async function sentBefore(c, requestKey) {
+  const o = requestKey && await storage.orderByKey(c.client, c.user.id, requestKey);
   return o ? { ...o, repeated: true } : null;
 }
 
 // 顧客：下單、查詢、取消、評價
-route('POST', '/api/orders', (c) => {
+route('POST', '/api/orders', async (c) => {
   const requestKey = readRequestKey(c.body.requestKey);
-  const sent = sentBefore(c.user, requestKey);
+  const sent = await sentBefore(c, requestKey);
   if (sent) return sent;
+  const blocked = blockedReason(c.user);
+  if (blocked) fail(403, blocked);
   const st = shopState();
   if (!st.canOrder) fail(400, st.reason);
   if (db.orders.filter((o) => o.userId === c.user.id && o.status === S.PENDING).length >= MAX_PENDING) fail(429, `你有 ${MAX_PENDING} 張訂單還在等店家接單，請等店家處理後再點`);
@@ -525,6 +578,7 @@ route('POST', '/api/orders', (c) => {
 
   // 訂單備註（選填）：換行改成空白，最多 50 字
   const remark = str(String(c.body.remark ?? '').replace(/\s+/g, ' '), 50, '備註', { required: false });
+  const dining = oneOf(DINING, c.body.dining, '請選擇內用或外帶（沒看到選項時，請重新整理頁面）');
 
   const pmin = toMin(c.body.pickupTime);
   if (pmin === null) fail(400, '請選擇取餐時間');
@@ -559,7 +613,7 @@ route('POST', '/api/orders', (c) => {
 
   const now = new Date().toISOString();
   const o = {
-    id: nextId('order'), source: 'online', userId: c.user.id, customerName: c.user.name, items: lines, remark,
+    id: nextId('order'), source: 'online', userId: c.user.id, customerName: c.user.name, items: lines, remark, dining,
     subtotal, pointsUsed: usePoints, total: subtotal - usePoints, pointsEarned: 0,
     pickupTime: toHHMM(pmin), date: st.date, status: S.PENDING, number: null,
     rejectReason: '', rated: false, createdAt: now, history: [{ status: S.PENDING, at: now }],
@@ -574,10 +628,10 @@ route('POST', '/api/orders', (c) => {
   return o;
 }, 'customer');
 
-route('GET', '/api/my/orders', (c) => db.orders.filter((o) => o.userId === c.user.id).slice(-50).reverse(), 'customer');
+route('GET', '/api/my/orders', (c) => storage.ordersOf(c.client, c.user.id, 50), 'customer');
 
-route('POST', '/api/orders/:id/cancel', (c) => {
-  const o = getOrder(c.params.id);
+route('POST', '/api/orders/:id/cancel', async (c) => {
+  const o = await getOrder(c);
   if (o.userId !== c.user.id) fail(404, '找不到訂單');
   if (o.status !== S.PENDING) fail(400, '店家已處理這筆訂單，無法取消，請聯絡店家');
   setStatus(o, S.CANCELLED);
@@ -586,8 +640,8 @@ route('POST', '/api/orders/:id/cancel', (c) => {
   return o;
 }, 'customer');
 
-route('POST', '/api/orders/:id/rate', (c) => {
-  const o = getOrder(c.params.id);
+route('POST', '/api/orders/:id/rate', async (c) => {
+  const o = await getOrder(c);
   if (o.userId !== c.user.id) fail(404, '找不到訂單');
   if (![S.READY, S.PICKED].includes(o.status)) fail(400, '餐點完成後才能評價');
   if (o.rated) fail(400, '這筆訂單已經評價過了');
@@ -625,18 +679,17 @@ route('GET', '/api/events', (c) => {
 const nextNumber = (date) => 'A' + String(db.orders.filter((x) => x.date === date && x.number).length + 1).padStart(2, '0');
 
 // 櫃檯 POS：店員幫現場顧客點餐，收款後直接成立（已接單、立即產生號碼），不需選取餐時間
-const POS_PAY = ['現金', '行動支付'], POS_DINING = ['內用', '外帶'];
-route('POST', '/api/pos/orders', (c) => {
+route('POST', '/api/pos/orders', async (c) => {
   const requestKey = readRequestKey(c.body.requestKey);
-  const sent = sentBefore(c.user, requestKey);
+  const sent = await sentBefore(c, requestKey);
   if (sent) return sent;
   const st = shopState();
   if (st.now < toMin(st.open)) fail(400, `尚未營業，${st.open} 開始`);
   if (st.now > toMin(st.close)) fail(400, `今日已打烊（營業至 ${st.close}）`);
   const lines = buildLines(c.body.items, st);
   const remark = str(String(c.body.remark ?? '').replace(/\s+/g, ' '), 50, '備註', { required: false });
-  const dining = POS_DINING.includes(c.body.dining) ? c.body.dining : fail(400, '請選擇內用或外帶');
-  const payMethod = POS_PAY.includes(c.body.payMethod) ? c.body.payMethod : fail(400, '請選擇付款方式');
+  const dining = oneOf(DINING, c.body.dining, '請選擇內用或外帶');
+  const payMethod = oneOf(PAY_METHODS, c.body.payMethod, '請選擇付款方式');
   const total = lines.reduce((s, l) => s + l.price * l.qty, 0);
   let cashReceived;
   if (payMethod === '現金') {
@@ -664,13 +717,14 @@ route('GET', '/api/boss/orders', () => {
   return db.orders.filter((o) => o.date === today || !FINAL.includes(o.status));
 }, 'boss');
 
-route('POST', '/api/boss/orders/:id/accept', (c) => {
-  const o = getOrder(c.params.id);
+route('POST', '/api/boss/orders/:id/accept', async (c) => {
+  const o = await getOrder(c);
   if (o.status !== S.PENDING) fail(400, `訂單目前為「${o.status}」，無法接單`);
   const { date, minutes } = taipeiNow();
   if (o.date < date || (o.date === date && toMin(o.pickupTime) <= minutes)) {
     expireOrders();
-    fail(400, '這筆訂單的取餐時間已經過了，系統已自動取消');
+    c.status = 400;   // 不用 fail()：它會讓整筆交易回復原狀，取消就沒有存進去
+    return { error: '這筆訂單的取餐時間已經過了，系統已自動取消' };
   }
   o.number = nextNumber(o.date);
   setStatus(o, S.ACCEPTED);
@@ -678,8 +732,8 @@ route('POST', '/api/boss/orders/:id/accept', (c) => {
   return o;
 }, 'boss');
 
-route('POST', '/api/boss/orders/:id/reject', (c) => {
-  const o = getOrder(c.params.id);
+route('POST', '/api/boss/orders/:id/reject', async (c) => {
+  const o = await getOrder(c);
   if (o.status !== S.PENDING) fail(400, `訂單目前為「${o.status}」，無法拒絕`);
   o.rejectReason = str(c.body.reason, 50, '拒絕原因', { required: false }) || '店家無法接單';
   setStatus(o, S.REJECTED);
@@ -688,27 +742,68 @@ route('POST', '/api/boss/orders/:id/reject', (c) => {
   return o;
 }, 'boss');
 
-route('POST', '/api/boss/orders/:id/status', (c) => {
-  const o = getOrder(c.params.id);
+route('POST', '/api/boss/orders/:id/status', async (c) => {
+  const o = await getOrder(c);
   const to = c.body.status;
+  const late = !!o.noShowAt;
   if (to === S.READY && o.status === S.ACCEPTED) setStatus(o, S.READY);
-  else if (to === S.PICKED && o.status === S.READY) {
-    setStatus(o, S.PICKED);
+  else if (to === S.PICKED && (o.status === S.READY || late)) {
     const u = db.users.find((x) => x.id === o.userId);
+    if (late) {
+      // 標記未取餐後顧客才來：退回的點數要再扣一次。隔天的錢不能算進前一天的帳單，所以只限當天
+      if (o.date !== taipeiNow().date) fail(400, '只有當天的訂單可以補取餐，請用櫃檯 POS 重新點餐');
+      if (u.points < o.pointsUsed) fail(400, '退回的點數已經用掉了，請用櫃檯 POS 重新點餐');
+      u.points -= o.pointsUsed;
+      delete o.noShowAt;
+      delete o.cancelReason;
+    }
+    // 線上訂單取餐時才付款，記下付款方式才能和收銀機對帳；現場單已經付過，點數全額折抵的不用付
+    if (o.source !== 'pos' && o.total) o.payMethod = oneOf(PAY_METHODS, c.body.payMethod, '請選擇付款方式（沒看到選項時，請重新整理頁面）');
+    setStatus(o, S.PICKED);
     o.pointsEarned = o.source === 'pos' ? 0 : Math.floor(o.total / db.settings.pointRate);   // 現場單沒有會員，不發點數
-    if (o.source !== 'pos' && u && o.pointsEarned) { u.points += o.pointsEarned; emitUser(u); }
+    if (o.source !== 'pos' && u && (o.pointsEarned || late)) { u.points += o.pointsEarned; emitUser(u); }
   } else fail(400, `無法從「${o.status}」改為「${to}」`);
   save(); emitOrder(o);
   return o;
 }, 'boss');
 
-route('POST', '/api/boss/orders/:id/cancel', (c) => {
-  const o = getOrder(c.params.id);
+route('POST', '/api/boss/orders/:id/cancel', async (c) => {
+  const o = await getOrder(c);
   if ([S.REJECTED, S.CANCELLED].includes(o.status)) fail(400, '訂單已經結束');
   setStatus(o, S.CANCELLED);
   refund(o, { deductEarned: true });   // 退回使用的點數，並扣回這筆訂單產生的點數
   save(); emitOrder(o); emitSlots();
   return o;
+}, 'boss');
+
+// 老闆：顧客點了餐卻沒有來。不算營業額並退回點數，次數太多會暫停線上點餐
+route('POST', '/api/boss/orders/:id/no-show', async (c) => {
+  const o = await getOrder(c);
+  if (o.source === 'pos') fail(400, '現場單點餐時已經付款，不能標記未取餐');
+  if (![S.ACCEPTED, S.READY].includes(o.status)) fail(400, `訂單目前為「${statusOf(o)}」，無法標記未取餐`);
+  const { date, minutes } = taipeiNow();
+  if (o.date === date && minutes < toMin(o.pickupTime) + NO_SHOW.wait) fail(400, `取餐時間過 ${NO_SHOW.wait} 分鐘後才能標記未取餐`);
+  o.noShowAt = new Date().toISOString();
+  o.cancelReason = '過了取餐時間沒有來取餐';
+  setStatus(o, S.CANCELLED);
+  refund(o);
+  emitUser(db.users.find((u) => u.id === o.userId));   // 沒用點數時，也要通知顧客是否被暫停
+  save(); emitOrder(o);
+  return o;
+}, 'boss');
+
+route('GET', '/api/boss/blocked', () => {
+  const missed = new Set(db.orders.filter((o) => o.noShowAt).map((o) => o.userId));
+  return db.users.filter((u) => missed.has(u.id) && pausedUntil(u)).map((u) => ({
+    id: u.id, name: u.name, until: pausedUntil(u), orders: noShows(u).map((o) => ({ date: o.date, number: o.number })),
+  }));
+}, 'boss');
+
+route('POST', '/api/boss/users/:id/unblock', (c) => {
+  const u = db.users.find((x) => x.id === Number(c.params.id)) || fail(404, '找不到顧客');
+  u.noShowClearedAt = new Date().toISOString();
+  save(); emitUser(u);
+  return { ok: true };
 }, 'boss');
 
 // 老闆：照片上傳
@@ -806,7 +901,7 @@ route('DELETE', '/api/boss/combos/:id', (c) => {
 }, 'boss');
 
 // 老闆：設定
-route('GET', '/api/boss/settings', () => db.settings, 'boss');
+route('GET', '/api/boss/settings', () => ({ ...db.settings, noShow: NO_SHOW }), 'boss');
 route('PUT', '/api/boss/settings', (c) => {
   const b = c.body;
   const open = toMin(b.open), close = toMin(b.close);
@@ -820,24 +915,18 @@ route('PUT', '/api/boss/settings', (c) => {
 }, 'boss');
 
 // 老闆：銷售統計
-route('GET', '/api/boss/stats', (c) => {
+route('GET', '/api/boss/stats', async (c) => {
   const { date } = taipeiNow();
   const range = c.query.get('range') || 'today';
-  const inRange = (o) => range === 'all' || (range === 'month' ? o.date.startsWith(date.slice(0, 7)) : o.date === date);
-  const scoped = db.orders.filter(inRange);
-  const sold = scoped.filter((o) => ACTIVE_SALE.includes(o.status));
-  const items = Object.values(salesBy(sold)).map((s) => ({ ...s, ...refInfo(s.ref) })).sort((a, b) => b.qty - a.qty);
-  const summary = ratingSummary();
+  const [from, to] = range === 'all' ? ['0000-01-01', '9999-12-31'] : range === 'month' ? monthOf(date) : [date, date];
+  const items = (await salesBy(c.client, from, to)).map((s) => ({ ...s, ...refInfo(s.ref) }));
+  const summary = await ratingSummary(c.client);
   const ratings = Object.entries(summary).map(([ref, s]) => ({ ref, ...refInfo(ref), ...s })).sort((a, b) => b.avg - a.avg || b.count - a.count);
-  const statusCounts = {};
-  for (const o of scoped) statusCounts[o.status] = (statusCounts[o.status] || 0) + 1;
-  const revenue = sold.reduce((s, o) => s + o.total, 0);
+  const totals = await storage.orderTotals(c.client, from, to);
+  const { orders, revenue, avgOrder, pointsUsed, statusCounts } = summarize(totals);
   const bySource = { online: { orders: 0, revenue: 0 }, pos: { orders: 0, revenue: 0 } };
-  for (const o of sold) { const b = bySource[o.source === 'pos' ? 'pos' : 'online']; b.orders++; b.revenue += o.total; }
-  return {
-    range, orders: sold.length, revenue, avgOrder: sold.length ? Math.round(revenue / sold.length) : 0,
-    pointsUsed: sold.reduce((s, o) => s + o.pointsUsed, 0), items, ratings, statusCounts, bySource,
-  };
+  for (const t of totals) if (ACTIVE_SALE.includes(t.status)) { const b = bySource[t.source]; b.orders += t.orders; b.revenue += t.revenue; }
+  return { range, orders, revenue, avgOrder, pointsUsed, items, ratings, statusCounts, bySource };
 }, 'boss');
 
 // 老闆：歷史訂單與營收報表（自訂日期區間）
@@ -848,7 +937,7 @@ const dayToMs = (s) => {
   const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   return new Date(ms).toISOString().slice(0, 10) === m[0] ? ms : null;   // 擋掉 2026-02-31 這種不存在的日期
 };
-route('GET', '/api/boss/history', (c) => {
+route('GET', '/api/boss/history', async (c) => {
   const from = c.query.get('from'), to = c.query.get('to');
   const a = dayToMs(from), b = dayToMs(to);
   if (a === null || b === null) fail(400, '日期格式需為 YYYY-MM-DD');
@@ -856,34 +945,32 @@ route('GET', '/api/boss/history', (c) => {
   const days = (b - a) / 86400000 + 1;
   if (days > HISTORY_MAX_DAYS) fail(400, `查詢區間最多 ${HISTORY_MAX_DAYS} 天`);
 
-  const scoped = db.orders.filter((o) => o.date >= from && o.date <= to);
-  const sold = scoped.filter((o) => ACTIVE_SALE.includes(o.status));
+  const totals = await storage.orderTotals(c.client, from, to), summary = summarize(totals);
   const byDay = {};
   for (let i = 0; i < days; i++) byDay[new Date(a + i * 86400000).toISOString().slice(0, 10)] = { orders: 0, revenue: 0 };
-  for (const o of sold) { byDay[o.date].orders++; byDay[o.date].revenue += o.total; }
-  const statusCounts = {};
-  for (const o of scoped) statusCounts[o.status] = (statusCounts[o.status] || 0) + 1;
-  const revenue = sold.reduce((s, o) => s + o.total, 0);
-  const list = scoped.slice().sort((x, y) => y.date.localeCompare(x.date) || y.id - x.id);
+  for (const t of totals) if (ACTIVE_SALE.includes(t.status)) { byDay[t.date].orders += t.orders; byDay[t.date].revenue += t.revenue; }
   return {
-    from, to, days,
-    summary: {
-      orders: sold.length, revenue, avgOrder: sold.length ? Math.round(revenue / sold.length) : 0,
-      pointsUsed: sold.reduce((s, o) => s + o.pointsUsed, 0), allOrders: scoped.length, statusCounts,
-    },
+    from, to, days, summary,
     daily: Object.entries(byDay).map(([date, d]) => ({ date, ...d })),
-    orders: list.slice(0, HISTORY_MAX_ROWS), truncated: list.length > HISTORY_MAX_ROWS,
+    orders: await storage.ordersBetween(c.client, from, to, HISTORY_MAX_ROWS), truncated: summary.allOrders > HISTORY_MAX_ROWS,
   };
 }, 'boss');
 
+// 每張有效訂單只歸到一類，各類加起來就等於營業額
+function payKind(o) {
+  if (o.source === 'pos') return o.payMethod === '現金' ? 'cash' : 'mobile';
+  if (o.payMethod) return o.payMethod === '現金' ? 'onlineCash' : 'onlineMobile';
+  if (!o.total) return 'onlineFree';                                   // 點數全額折抵
+  return o.status === S.PICKED ? 'onlineUnrecorded' : 'onlineUnpaid';  // 開始記錄付款方式以前就取餐的訂單
+}
 // 老闆：今日帳單，由 /bill 頁面印成紙本保存。readAt 是讀取訂單的時間，帳單只包含這之前的訂單。
 route('GET', '/api/boss/daily-bill', (c) => {
   const { date } = taipeiNow();
   const orders = db.orders.filter((o) => o.date === date).sort((a, b) => a.id - b.id);
   const sold = orders.filter((o) => ACTIVE_SALE.includes(o.status));
   const sum = (list) => ({ orders: list.length, revenue: list.reduce((s, o) => s + o.total, 0) });
-  const pos = (method) => sum(sold.filter((o) => o.source === 'pos' && o.payMethod === method));
-  const count = (status) => orders.filter((o) => o.status === status).length;
+  const paid = (kind) => sum(sold.filter((o) => payKind(o) === kind));
+  const count = (status) => orders.filter((o) => statusOf(o) === status).length;
   const items = {};
   for (const l of sold.flatMap((o) => o.items)) {
     const row = items[l.name] ||= { name: l.name, qty: 0, revenue: 0 };
@@ -894,9 +981,11 @@ route('GET', '/api/boss/daily-bill', (c) => {
     summary: {
       ...sum(sold), portions: sold.reduce((s, o) => s + orderPortions(o.items), 0),
       subtotal: sold.reduce((s, o) => s + o.subtotal, 0), pointsUsed: sold.reduce((s, o) => s + o.pointsUsed, 0),
-      online: sum(sold.filter((o) => o.source !== 'pos')), cash: pos('現金'), mobile: pos('行動支付'),
+      cash: paid('cash'), mobile: paid('mobile'), online: sum(sold.filter((o) => o.source !== 'pos')),
+      onlineCash: paid('onlineCash'), onlineMobile: paid('onlineMobile'), onlineUnpaid: paid('onlineUnpaid'),
+      onlineUnrecorded: paid('onlineUnrecorded'), onlineFree: paid('onlineFree'),
       unpicked: sum(sold.filter((o) => o.status !== S.PICKED)),
-      pending: count(S.PENDING), cancelled: count(S.CANCELLED), rejected: count(S.REJECTED),
+      pending: count(S.PENDING), cancelled: count(S.CANCELLED), rejected: count(S.REJECTED), noShow: count('未取餐'),
     },
     items: Object.values(items).sort((a, b) => b.qty - a.qty || b.revenue - a.revenue), orders,
   };
@@ -908,20 +997,25 @@ const PROVIDERS = {
     label: 'GitHub', id: process.env.GITHUB_CLIENT_ID, secret: process.env.GITHUB_CLIENT_SECRET,
     authUrl: 'https://github.com/login/oauth/authorize', tokenUrl: 'https://github.com/login/oauth/access_token',
     userUrl: 'https://api.github.com/user', scope: 'read:user',
-    profile: (p) => ({ pid: String(p.id), name: p.name || p.login }),
+    profile: (p) => ({ pid: p.id, name: p.name || p.login }),
   },
   google: {
     label: 'Google', id: process.env.GOOGLE_CLIENT_ID, secret: process.env.GOOGLE_CLIENT_SECRET,
     authUrl: 'https://accounts.google.com/o/oauth2/v2/auth', tokenUrl: 'https://oauth2.googleapis.com/token',
     userUrl: 'https://openidconnect.googleapis.com/v1/userinfo', scope: 'openid profile',
-    profile: (p) => ({ pid: String(p.sub), name: p.name || 'Google 使用者' }),
+    profile: (p) => ({ pid: p.sub, name: p.name }),
   },
 };
 route('GET', '/api/auth/providers', () => Object.fromEntries(Object.entries(PROVIDERS).map(([k, p]) => [k, { label: p.label, enabled: !!(p.id && p.secret) }])));
 
-route('GET', '/auth/:provider', (c) => {
-  const p = PROVIDERS[c.params.provider] || fail(404, '不支援的登入方式');
+function providerOf(name) {
+  const p = Object.hasOwn(PROVIDERS, name) ? PROVIDERS[name] : fail(404, '不支援的登入方式');
   if (!p.id || !p.secret) fail(400, `${p.label} 登入尚未設定（請設定環境變數，見 README）`);
+  return p;
+}
+
+route('GET', '/auth/:provider', (c) => {
+  const p = providerOf(c.params.provider);
   const state = crypto.randomBytes(16).toString('hex');
   const q = new URLSearchParams({ client_id: p.id, redirect_uri: `${BASE_URL}/auth/${c.params.provider}/callback`, scope: p.scope, state, response_type: 'code' });
   c.afterCommit = () => {
@@ -930,29 +1024,45 @@ route('GET', '/auth/:provider', (c) => {
   };
 });
 
-route('GET', '/auth/:provider/callback', async (c) => {
-  const name = c.params.provider;
-  const p = PROVIDERS[name] || fail(404, '不支援的登入方式');
-  const code = c.query.get('code');
-  const state = c.query.get('state');
-  if (!code || !state || state !== parseCookies(c.req).oauth_state) fail(400, '登入驗證失敗，請重新登入');
-  if (typeof fetch !== 'function') fail(500, '第三方登入需要 Node.js 18 以上');
-  const tokRes = await fetch(p.tokenUrl, {
-    method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ client_id: p.id, client_secret: p.secret, code, grant_type: 'authorization_code', redirect_uri: `${BASE_URL}/auth/${name}/callback` }),
-  });
-  const tok = await tokRes.json().catch(() => ({}));
-  if (!tok.access_token) fail(400, `${p.label} 登入失敗`);
-  const prof = await (await fetch(p.userUrl, { headers: { Authorization: `Bearer ${tok.access_token}`, 'User-Agent': 'breakfast-shop', Accept: 'application/json' } })).json();
-  const { pid, name: display } = p.profile(prof);
-  let u = db.users.find((x) => x.provider === name && x.providerId === pid);
+// 向第三方查登入者是誰。對方可能很慢或沒有回應，所以不在資料庫交易裡等，並限制時間與同時等待的人數。
+let loginsWaiting = 0;
+async function readProfile({ req, params, query }) {
+  const p = providerOf(params.provider);
+  const code = query.get('code');
+  const state = query.get('state');
+  if (!code || !state || state !== parseCookies(req).oauth_state) fail(400, '登入驗證失敗，請重新登入');
+  if (loginsWaiting >= MAX_LOGINS) fail(503, '現在很多人在登入，請稍後再試');
+  loginsWaiting++;
+  const signal = AbortSignal.timeout(LOGIN_WAIT);   // 下面兩個請求合計的時間
+  try {
+    const tokRes = await fetch(p.tokenUrl, {
+      method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, signal,
+      body: new URLSearchParams({ client_id: p.id, client_secret: p.secret, code, grant_type: 'authorization_code', redirect_uri: `${BASE_URL}/auth/${params.provider}/callback` }),
+    });
+    const tok = await tokRes.json();
+    if (!tok.access_token) fail(400, `${p.label} 登入失敗，請重新登入`);
+    const userRes = await fetch(p.userUrl, { headers: { Authorization: `Bearer ${tok.access_token}`, 'User-Agent': 'breakfast-shop', Accept: 'application/json' }, signal });
+    const { pid, name } = userRes.ok ? p.profile(await userRes.json()) : {};
+    // 沒有使用者編號就不能登入，否則每個遇到這種狀況的人都會進到同一個帳號
+    if (!pid) fail(502, `${p.label} 沒有提供帳號資料，請稍後再試`);
+    return { pid: String(pid), name: String(name || `${p.label} 使用者`).slice(0, 20) };
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    return signal.aborted ? fail(504, `${p.label} 沒有回應，請稍後再試`) : fail(502, `${p.label} 登入失敗，請稍後再試`);
+  } finally { loginsWaiting--; }
+}
+
+route('GET', '/auth/:provider/callback', (c) => {
+  const provider = c.params.provider;
+  const { pid, name } = c.prepared;
+  let u = db.users.find((x) => x.provider === provider && x.providerId === pid);
   if (!u) {
-    u = { id: nextId('user'), username: `${name}_${pid}`, name: String(display).slice(0, 20), role: 'customer', points: 0, provider: name, providerId: pid, createdAt: new Date().toISOString() };
+    u = { id: nextId('user'), username: `${provider}_${pid}`, name, role: 'customer', points: 0, provider, providerId: pid, createdAt: new Date().toISOString() };
     db.users.push(u);
   }
   startSession(c.res, u);
   c.afterCommit = () => { c.res.writeHead(302, { Location: '/' }); c.res.end(); };
-});
+}, null, readProfile);
 
 // ───────────────────────── 靜態檔案 ─────────────────────────
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
@@ -1032,6 +1142,8 @@ const server = http.createServer(async (req, res) => {
     const params = {};
     const m = r.re.exec(url.pathname);
     r.keys.forEach((k, i) => { params[k] = m[i + 1]; });
+    const query = url.searchParams;
+    const prepared = r.before ? await r.before({ req, params, query }) : null;
     let c;
     if (waiting >= MAX_QUEUE) fail(503, '現在很多人在使用，請稍後再試');
     const out = await withState(async client => {
@@ -1039,7 +1151,7 @@ const server = http.createServer(async (req, res) => {
       if (r.auth && !user) fail(401, '請先登入');
       if (r.auth === 'boss' && user.role !== 'boss') fail(403, '只有老闆可以使用這個功能');
       if (r.auth === 'customer' && user.role !== 'customer') fail(403, '請使用顧客帳號');
-      c = { req, res, params, query: url.searchParams, body, user, client, status: 200 };
+      c = { req, res, params, query, body, user, client, prepared, status: 200 };
       return r.handler(c);
     });
     if (c.afterCommit) c.afterCommit();

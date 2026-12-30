@@ -96,6 +96,7 @@
       <button style="margin-top:14px">儲存</button>
     </form>
     <div class="panel" id="slotPanel"></div>
+    <div class="panel" id="blockPanel" data-online-only></div>
     </div>
   </section>
 </div>
@@ -141,6 +142,16 @@
   </form>
 </dialog>
 
+<!-- 線上訂單取餐時收款 -->
+<dialog id="dlgPay">
+  <div class="dbody">
+    <h2 id="payTitle">取餐收款</h2>
+    <div class="total"><span>應收</span><span id="payTotal"></span></div>
+    <p class="muted">選顧客的付款方式，今日帳單會分開計算。行動支付是模擬，系統不會真的扣款。</p>
+  </div>
+  <div class="dfoot"><button class="ghost" onclick="dlgPay.close()">取消</button><button class="secondary" onclick="pay('行動支付')">行動支付</button><button onclick="pay('現金')">現金</button></div>
+</dialog>
+
 <script src="/common.js"></script>
 <script>
 let me = null, orders = [], menu = [], combos = [], settings = null, editingId = null, range = 'today', es = null, hist = null;
@@ -163,18 +174,12 @@ async function init() {
   show('orders');
   es = connectEvents({
     order: (o) => {
-      const i = orders.findIndex((x) => x.id === o.id);
-      const isNew = i < 0;
-      if (isNew) orders.push(o); else orders[i] = o;
-      renderOrders(isNew && o.status === '待接單' ? o.id : null);
-      if (isNew && o.status === '待接單') {
-        notify('新訂單！', `${o.customerName}・${o.pickupTime} 取餐・${money(o.total)}`, '');
-        document.title = '（新訂單）北寧路早餐店｜老闆後台';
-        setTimeout(() => (document.title = '北寧路早餐店｜老闆後台'), 6000);
-      }
+      const fresh = isNew(o);
+      upsert(o, fresh ? o.id : null);
+      if (fresh) announce(o);
     },
     menu: () => { loadMenu(); loadSettings(); },
-  });
+  }, async () => { await Promise.all([loadMenu(), loadSettings(true)]); await loadOrders(); });
 }
 
 $('#loginBox').onsubmit = async (e) => {
@@ -191,18 +196,31 @@ function show(t) {
   ['orders', 'menu', 'combos', 'stats', 'history', 'settings'].forEach((x) => $('#tab-' + x).classList.toggle('hidden', x !== t));
   if (t === 'stats') loadStats();
   if (t === 'history' && !hist) quickRange('7');
+  if (t === 'settings') loadBlocked();   // data-online-only
 }
 $$('#nav button').forEach((b) => (b.onclick = () => show(b.dataset.tab)));
 
 // ─────────── 訂單 ───────────
-async function loadOrders() { orders = await api('/api/boss/orders'); renderOrders(); }
+const isNew = (o) => o.status === '待接單' && !orders.some((x) => x.id === o.id);
+function announce(o) {
+  notify('新訂單！', `${o.customerName}・${o.pickupTime} 取餐・${money(o.total)}`, '');
+  document.title = '（新訂單）北寧路早餐店｜老闆後台';
+  setTimeout(() => (document.title = '北寧路早餐店｜老闆後台'), 6000);
+}
+async function loadOrders() {
+  const latest = await api('/api/boss/orders');
+  const missed = es ? latest.filter(isNew) : [];   // 斷線期間的新訂單也要提醒；剛打開頁面時（es 還沒有值）原本就有的不用
+  orders = latest;
+  renderOrders(missed.at(-1)?.id);
+  missed.forEach(announce);
+}
 // 今日各取餐時段已訂份數（設定頁顯示，訂單一有變動就重算）
 function renderSlotLoad() {
   const box = $('#slotPanel');
   if (!box || !settings) return;
   const cap = settings.slotCapacity, load = {};
   for (const o of orders) {
-    if (o.date !== todayStr() || ['已拒絕', '已取消'].includes(o.status)) continue;
+    if (o.date !== todayStr() || ['已拒絕', '已取消'].includes(statusText(o))) continue;   // 未取餐的已經做了，仍然要算
     const [h, m] = o.pickupTime.split(':').map(Number), start = Math.floor((h * 60 + m) / 15) * 15;
     const key = `${String(Math.floor(start / 60)).padStart(2, '0')}:${String(start % 60).padStart(2, '0')}`;
     load[key] = (load[key] || 0) + o.items.reduce((s, l) => s + l.qty, 0);
@@ -221,25 +239,32 @@ function urgency(o) {
   const left = h * 60 + m - nowMin();
   return left <= 10 ? `<div class="urgent">距離取餐只剩 ${Math.max(0, left)} 分鐘，再不接單會自動取消</div>` : '';
 }
+// 線上訂單過了取餐時間一段時間還沒來拿，才能標記未取餐（伺服器會再檢查一次）
+function overdue(o) {
+  if (o.source === 'pos' || !['已接單', '製作完成'].includes(o.status) || !settings) return false;
+  const [h, m] = o.pickupTime.split(':').map(Number);
+  return o.date < todayStr() || nowMin() >= h * 60 + m + settings.noShow.wait;
+}
 function orderCard(o, flashId) {
   let actions = '';
   if (o.status === '待接單') actions = `<button class="ok" onclick="act(${o.id},'accept')">接受</button><button class="danger" onclick="reject(${o.id})">拒絕</button>`;
   else if (o.status === '已接單') actions = `<button onclick="setSt(${o.id},'製作完成')">製作完成</button>`;
-  else if (o.status === '製作完成') actions = `<button class="ok" onclick="setSt(${o.id},'已取餐')">已取餐</button>`;
+  else if (o.status === '製作完成') actions = `<button class="ok" onclick="pickUp(${o.id})">已取餐</button>`;
+  else if (o.noShowAt && o.date === todayStr()) actions = `<button class="ghost" onclick="pickUp(${o.id})">顧客來取餐了</button>`;
   const cancellable = !['已拒絕', '已取消'].includes(o.status);
   return `<div class="order ${o.id === flashId ? 'flash' : ''}">
     <div class="spread">
-      <div>${o.number ? `<div class="num">${esc(o.number)}</div>` : `<b>訂單 #${o.id}</b>`}<div class="muted">${o.source === 'pos' ? `<span class="status st-accepted">現場${esc(o.dining || '')}</span> ${esc(o.payMethod || '')}` : esc(o.customerName)}・下單 ${timeOf(o.createdAt)}</div></div>
+      <div>${o.number ? `<div class="num">${esc(o.number)}</div>` : `<b>訂單 #${o.id}</b>`}<div class="muted">${o.source === 'pos' ? `<span class="status st-accepted">現場${esc(o.dining || '')}</span> ${esc(o.payMethod || '')}` : `${o.dining ? `<span class="status st-accepted">${esc(o.dining)}</span> ` : ''}${esc(o.customerName)}`}・下單 ${timeOf(o.createdAt)}</div></div>
       <div style="text-align:right"><div style="font-size:1.2rem;font-weight:800">${esc(o.pickupTime)}</div>${o.requestedTime ? `<div class="muted">原選 ${esc(o.requestedTime)}・已順延</div>` : ''}<div class="muted">${o.source === 'pos' ? '櫃檯點餐' : '取餐'}${o.date !== todayStr() ? `（${esc(o.date)}）` : ''}</div></div>
     </div>
     <div style="margin:8px 0;font-size:1.02rem">${o.items.map(lineText).join('<br>')}</div>
     ${o.remark ? `<div class="remark">備註：${esc(o.remark)}</div>` : ''}
-    <div class="spread"><b>合計 ${money(o.total)}</b><span class="muted">${o.pointsUsed ? `點數折抵 ${o.pointsUsed}` : ''}</span></div>
+    <div class="spread"><b>合計 ${money(o.total)}</b><span class="muted">${[o.pointsUsed && `點數折抵 ${o.pointsUsed}`, o.source !== 'pos' && o.payMethod && `付款 ${esc(o.payMethod)}`].filter(Boolean).join('　')}</span></div>
     ${urgency(o)}
     ${o.status === '已拒絕' ? `<div class="muted">拒絕原因：${esc(o.rejectReason)}</div>` : ''}
     ${o.status === '已取消' && o.cancelReason ? `<div class="muted">${esc(o.cancelReason)}</div>` : ''}
-    <div class="row" style="margin-top:8px;justify-content:flex-end">${['已取餐', '已拒絕', '已取消'].includes(o.status) ? statusTag(o.status) : ''}
-      ${cancellable && o.status !== '待接單' ? `<button class="link" onclick="cancelOrder(${o.id})">取消訂單</button>` : ''}${actions}</div>
+    <div class="row" style="margin-top:8px;justify-content:flex-end">${['已取餐', '已拒絕', '已取消'].includes(o.status) ? statusTag(o) : ''}
+      ${cancellable && o.status !== '待接單' ? `<button class="link" onclick="cancelOrder(${o.id})">取消訂單</button>` : ''}${overdue(o) ? `<button class="danger" onclick="noShow(${o.id})">未取餐</button>` : ''}${actions}</div>
   </div>`;
 }
 const todayStr = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(new Date());
@@ -258,10 +283,25 @@ async function act(id, a, body = {}) {
   try { const o = await api(`/api/boss/orders/${id}/${a}`, { method: 'POST', body }); upsert(o); } catch (e) { toast(e.message, 'bad'); loadOrders(); }
 }
 const setSt = (id, status) => act(id, 'status', { status });
+// 線上訂單取餐時才收款，先選付款方式；現場單已經付過，點數全額折抵的不用付
+let payId = null;
+function pickUp(id) {
+  const o = orders.find((x) => x.id === id);
+  if (o.source === 'pos' || !o.total) return setSt(id, '已取餐');
+  payId = id;
+  $('#payTitle').textContent = `${o.number} 取餐收款`;
+  $('#payTotal').textContent = money(o.total);
+  $('#dlgPay').showModal();
+}
+function pay(payMethod) { $('#dlgPay').close(); return act(payId, 'status', { status: '已取餐', payMethod }); }
+function noShow(id) {
+  const o = orders.find((x) => x.id === id), { days, max } = settings.noShow;
+  if (confirm(`確定 ${o.number} 未取餐？這筆不算營業額，會退回顧客使用的點數。顧客 ${days} 天內滿 ${max} 次會暫停線上點餐。`)) act(id, 'no-show');
+}
 function reject(id) { const reason = prompt('拒絕原因（會顯示給顧客）', '餐點售完'); if (reason !== null) act(id, 'reject', { reason }); }
 function cancelOrder(id) { if (confirm('確定取消這筆訂單？會退回顧客使用的點數，並扣回這筆訂單得到的點數。')) act(id, 'cancel'); }
 setInterval(() => { if (me && me.role === 'boss') renderOrders(); }, 30000);   // 更新「剩幾分鐘」
-function upsert(o) { const i = orders.findIndex((x) => x.id === o.id); if (i < 0) orders.push(o); else orders[i] = o; renderOrders(); }
+function upsert(o, flashId) { const i = orders.findIndex((x) => x.id === o.id); if (i < 0) orders.push(o); else orders[i] = o; renderOrders(flashId); }
 
 // ─────────── 照片（先在瀏覽器縮圖，再上傳） ───────────
 function shrink(file, max = 900) {
@@ -472,14 +512,14 @@ function renderHistory() {
     ${h.orders.length ? `<table class="rtable hist-table"><tr><th>日期</th><th>序號</th><th>顧客</th><th>取餐</th><th>內容</th><th>實收</th><th>狀態</th></tr>
       ${h.orders.map((o) => `<tr><td data-label="日期">${esc(o.date)}</td><td class="c-main"><b>${o.number ? esc(o.number) : `#${o.id}`}</b></td><td data-label="顧客">${esc(o.customerName)}</td>
         <td data-label="取餐">${esc(o.pickupTime)}</td><td data-label="內容" class="muted">${o.items.map(lineText).join('<br>')}${o.remark ? `<div>備註：${esc(o.remark)}</div>` : ''}</td>
-        <td data-label="實收" class="price">${money(o.total)}${o.pointsUsed ? `<div class="muted">折抵 ${o.pointsUsed}</div>` : ''}</td><td data-label="狀態">${statusTag(o.status)}</td></tr>`).join('')}</table>`
+        <td data-label="實收" class="price">${money(o.total)}${o.pointsUsed ? `<div class="muted">折抵 ${o.pointsUsed}</div>` : ''}</td><td data-label="狀態">${statusTag(o)}</td></tr>`).join('')}</table>`
     : '<div class="empty">這段期間沒有訂單</div>'}`;
 }
 // CSV：加上 BOM 讓 Excel 正確顯示中文；開頭是 = + - @ 的文字前面加單引號，避免被試算表當成公式
 const csvCell = (v) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
 function historyCsv() {
   const head = ['日期', '訂單編號', '取餐序號', '來源', '顧客', '取餐時間', '狀態', '品項', '備註', '小計', '點數折抵', '實收', '獲得點數', '下單時間'];
-  const rows = hist.orders.map((o) => [o.date, o.id, o.number || '', o.source === 'pos' ? `現場（${o.payMethod || ''}）` : '線上', o.customerName, o.pickupTime, o.status,
+  const rows = hist.orders.map((o) => [o.date, o.id, o.number || '', o.source === 'pos' ? `現場（${o.payMethod || ''}）` : '線上', o.customerName, o.pickupTime, statusText(o),
     o.items.map((l) => `${l.name}${l.note ? `（${l.note}）` : ''} x ${l.qty}`).join('；'), o.remark || '', o.subtotal, o.pointsUsed, o.total, o.pointsEarned, o.createdAt]);
   return '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
 }
@@ -493,13 +533,30 @@ $('#histCsv').onclick = () => {
 };
 
 // ─────────── 設定 ───────────
-async function loadSettings() {
+async function loadSettings(keep = false) {
+  const old = JSON.stringify(settings);
   settings = await api('/api/boss/settings');
+  if (keep && JSON.stringify(settings) === old) return;   // 重新連線時設定沒有變，就不動表單，老闆可能正在改
   const f = $('#setForm');
   f.open.value = settings.open; f.close.value = settings.close; f.accepting.checked = settings.accepting; f.pointRate.value = settings.pointRate; f.slotCapacity.value = settings.slotCapacity ?? 0;
   $('#quickAccept').checked = settings.accepting;
   $('#shopState').textContent = `營業時間 ${settings.open}–${settings.close}${settings.accepting ? '' : '｜目前暫停接單'}`;
-  renderSlotLoad();
+  renderOrders();
+}
+// 未取餐太多次而暫停線上點餐的顧客
+let blocked = [];
+async function loadBlocked() {
+  blocked = await api('/api/boss/blocked');
+  const { days, max } = settings.noShow;
+  $('#blockPanel').innerHTML = `<h2>暫停線上點餐的顧客</h2>
+    <p class="muted">${days} 天內 ${max} 次沒有來取餐會自動暫停，時間到自動恢復。暫停時仍可到店裡點餐。</p>`
+    + (blocked.length ? `<table>${blocked.map((u) => `<tr><td><b>${esc(u.name)}</b><div>暫停到 ${esc(u.until)}</div><div class="muted">未取餐：${u.orders.map((o) => `${esc(o.date.slice(5).replace('-', '/'))} ${esc(o.number)}`).join('、')}</div></td><td style="white-space:nowrap;text-align:right"><button class="ghost" onclick="unblock(${u.id})">恢復</button></td></tr>`).join('')}</table>`
+      : '<p class="muted">目前沒有</p>');
+}
+async function unblock(id) {
+  if (!confirm(`確定恢復「${blocked.find((u) => u.id === id).name}」的線上點餐？之前的未取餐次數不再計算。`)) return;
+  try { await api(`/api/boss/users/${id}/unblock`, { method: 'POST', body: {} }); toast('已恢復線上點餐', 'ok'); } catch (e) { toast(e.message, 'bad'); }
+  return loadBlocked();
 }
 async function saveSettings(patch) {
   try { await api('/api/boss/settings', { method: 'PUT', body: { ...settings, ...patch } }); toast('設定已儲存', 'ok'); loadSettings(); }

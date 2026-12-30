@@ -2,6 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { isLocalNetwork, clientIp, RateLimiter } = require('../network');
+const { localDatabase } = require('./local-database');
 
 test('connection sources', async t => {
   await t.test('only addresses inside the shop count as local', () => {
@@ -25,4 +26,18 @@ test('connection sources', async t => {
     limiter.hit('c');
     assert.ok(limiter.seen.size < 10, '過期的紀錄要清掉，不可一直占記憶體');
   });
+});
+
+test('tests refuse any database that is not on this computer', t => {
+  const before = process.env.DATABASE_URL;
+  t.after(() => { if (before === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = before; });
+  for (const url of ['postgresql://someone@localhost:5432/shop', 'postgres://someone@127.0.0.1/shop', 'postgresql://someone@[::1]/shop']) {
+    process.env.DATABASE_URL = url;
+    assert.equal(localDatabase().connectionString, url);
+  }
+  // 最後兩個看起來像本機，實際上會連到別的主機
+  for (const url of ['postgresql://someone@ep-shop.example.neon.tech/shop', 'postgresql://someone@192.168.1.5/shop', 'postgresql://someone@localhost.example.com/shop', 'postgresql://someone@localhost/shop?host=db.example.com']) {
+    process.env.DATABASE_URL = url;
+    assert.throws(localDatabase, /只能連這台電腦/, url);
+  }
 });
