@@ -3,11 +3,11 @@
 ## 專案資訊
 
 > **專案名稱**：北寧路早餐店 線上點餐與製作管理系統  
-> **版本**：Iteration 3（0.10 版）  
-> **更新日期**：2026/12/24  
+> **版本**：Iteration 3（0.11 版）  
+> **更新日期**：2026/12/30  
 > **組員**：許能翔、陳科宇、林偉翔、江宗衡、簡誌均  
 > **專案相關資源**：
-> * **User Story Map (Miro)**：[Miro](https://miro.com/app/board/uXjVEampUjg=/?moveToWidget=3458764687003124584)
+> * **User Story Map (Miro)**：[Miro](https://miro.com/app/board/uXjVEampUjg=/?moveToWidget=3458764688564190269)
 > * **專案管理看板 (Trello)**：[Trello](https://trello.com/b/lyswp9qJ)
 > * **原始碼 (GitHub)**：[breakfast-ordering-system](https://github.com/AlvinHii/breakfast-ordering-system)
 > * **軟體設計文件 (SDD)**：[docs/SDD.md](https://github.com/AlvinHii/breakfast-ordering-system/blob/main/docs/SDD.md)
@@ -32,6 +32,7 @@
 | 0.8 | Iteration 3 後的改善：新增 FR-27 線上點餐選內用或外帶（US-27）、FR-28 線上訂單的付款紀錄（US-28）；今日帳單分出線上的現金、行動支付與未付款；更新 OC-01、OC-02、OC-06、UI-04～UI-06、UI-14、故事地圖與 API 一覽 | 2026/12/23 |
 | 0.9 | Iteration 3 後的改善：新增 FR-29 未取餐與暫停線上點餐（US-29）；更新 OC-02、OC-04、FR-6、FR-7、FR-9、FR-14、FR-15、FR-22、FR-25、UI-04～UI-08、UI-10、UI-14、故事地圖、狀態機與 API 一覽；效能需求補充壓力測試 | 2026/12/23 |
 | 0.10 | Iteration 3 後的改善：訂單累積到數千筆後仍維持速度，功能與畫面不變；更新效能需求的說明、故事地圖與迭代規劃 | 2026/12/24 |
+| 0.11 | 最終版：部署方式改成符合實際的說明（`main` 測試通過後才部署到 Render），更新 Miro 連結；功能不變 | 2026/12/30 |
 
 
 ## 目錄
@@ -100,7 +101,7 @@
 | 現場點餐 | 現場客人只能口頭點，不會進系統 | 櫃檯 POS 頁 `/pos`：老闆幫現場顧客點餐、收款（現金找零或行動支付），訂單直接進製作清單並產生取餐號碼（FR-23） |
 | 儲存方式 | 一定要準備 PostgreSQL 才能啟動 | 架設時選擇：簡單版用「安裝.bat」安裝，資料存在內建的 SQLite，只在店內由店員點餐；資料庫版存在 PostgreSQL，可公開上線讓客人自己點。之後可從簡單版搬到資料庫版（FR-24） |
 | 每日對帳 | 只能看畫面或匯出 CSV | 「列印今日帳單」用出單機的 80mm 熱感紙印出，含帳單日期、列印時間（到秒）、各付款方式金額與每筆訂單（FR-25） |
-| 品質與部署 | 手動測試後手動部署 | GitHub Actions 以臨時 PostgreSQL 自動測試，`main` 測試通過後 Render 才自動部署 |
+| 品質與部署 | 手動測試後手動部署 | GitHub Actions 以臨時 PostgreSQL 自動測試，`main` 測試通過後才部署到 Render |
 | 架構文件 | 簡易流程圖 | C4 Level 1 系統情境圖、Level 2 容器圖 |
 
 ### 1.5 系統情境（C4 Level 1）
@@ -164,7 +165,7 @@
 
 ## <span id="section4">使用者故事地圖 (User Story Map)</span>
 
-原有視覺地圖：[Miro](https://miro.com/app/board/uXjVEampUjg=/?moveToWidget=3458764687003124584)。
+原有視覺地圖：[Miro](https://miro.com/app/board/uXjVEampUjg=/?moveToWidget=3458764688564190269)。
 
 Iteration 1 對應第一次報告的 MVP（US-01～US-06）；Iteration 2 為 11/18 第二次報告的範圍，包含報告前完成的功能、資料庫與部署。尚未實作的項目列於 Future Scope。
 
@@ -790,7 +791,7 @@ stateDiagram-v2
   * 使用量限制（NFR-11）。
   * 列印今日帳單（FR-25、US-25）。
   * 重複送單防護（FR-26、US-26）。
-  * CI/CD：GitHub Actions 以臨時 PostgreSQL 自動測試，`main` 測試通過後 Render 自動部署。
+  * CI/CD：GitHub Actions 以臨時 PostgreSQL 自動測試，`main` 測試通過後才部署到 Render。
   * 架構文件改為 C4 Level 1 系統情境圖與 Level 2 容器圖。
 * **Iteration 3 後的改善（已完成）**：
   * 第三方登入不再影響其他人點餐、逾時訂單按接單時立即取消、購物車說明付款方式、語法檢查納入網頁裡的程式。

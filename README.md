@@ -4,6 +4,7 @@
 
 - 公開網站：https://beining-breakfast.onrender.com/ （免費主機閒置會休眠，第一次開啟要等一下）
 - 需求規格：[docs/SRD.md](docs/SRD.md)　設計文件：[docs/SDD.md](docs/SDD.md)　測試文件：[docs/TD.md](docs/TD.md)　報告簡報：[docs/presentation](docs/presentation)
+- HackMD 版本：[SRD](https://hackmd.io/@EdmundKong0917/Bkvy_diszx)、[SDD](https://hackmd.io/@alvinhii/SkkvAh8Cfl)、[TD](https://hackmd.io/@alvinhii/BkvG0MObXl)　故事地圖：[Miro](https://miro.com/app/board/uXjVEampUjg=/?moveToWidget=3458764688564190269)　專案管理：[Trello](https://trello.com/b/lyswp9qJ)
 - 成果影片：[Iteration 1](https://youtu.be/fi60h_EUN3s)、[Iteration 2](https://youtu.be/4qiY5Dn7vMs)、[Iteration 3](https://youtu.be/X7-JgUvkjRE)
 - Iteration 3 新增：取餐時段容量上限與額滿順延、櫃檯 POS、架設時選擇儲存方式、列印今日帳單、GitHub Actions 自動測試後才部署
 
@@ -165,7 +166,7 @@ node server.js
 | 措施 | 做法 | 成效 |
 |---|---|---|
 | 自動測試 | GitHub Actions 在每個 PR 和 main 更新時，用臨時 PostgreSQL 18 執行 `npm run check` 與 `npm test` | 80 項測試全部通過；網頁裡的程式寫錯也會被擋下 |
-| 測試通過才部署 | Render 設定為 main 的檢查通過後才部署 | 測試失敗的版本不會上線 |
+| 測試通過才部署 | 合併到 main 後，確認 GitHub Actions 通過再部署到 Render | 測試失敗的版本不會上線。Render 已設定檢查通過後自動部署，但目前沒有自動觸發，由組員手動部署 |
 | 分支與 PR | 功能在分支開發，經 PR 合併到 main | 每次改動都有紀錄，可以還原 |
 | 提交訊息 | 以 `feat`、`fix`、`docs`、`ci` 開頭，後面寫做了什麼 | 2026/12/14 之後的提交都遵守 |
 
@@ -178,7 +179,7 @@ node server.js
 | 重複送單防護 | 每張訂單帶一個隨機編號 | 斷線後再按一次，還是只有一張訂單 |
 | 次數限制 | 每個來源、每個帳號都有上限 | 超過回 429；同一個 Wi-Fi 的人會共用次數 |
 | 外部服務不影響點餐 | Google／GitHub 登入在資料庫交易外等待，最多 10 秒 | 對方沒有回應時，其他人照常點餐 |
-| 套件安全 | 正式版只使用 `pg` 一個套件，以 `npm audit` 檢查 | 0 個已知漏洞（2026/12/22） |
+| 套件安全 | 正式版只使用 `pg` 一個套件，以 `npm audit` 檢查 | 0 個已知漏洞（2026/12/30） |
 | 效能 | 模擬 10 人同時點餐 100 次 | 95% 在 0.1 秒內完成（本機量測） |
 | 壓力測試 | 本機逐步增加到 200 人，測完核對訂單、取餐號碼與點數 | 已有 5,000 筆舊訂單、200 人同時使用時，中位數從 44 秒降到 0.03 秒，訂單沒有遺失或重複；剩下的瓶頸見[測試文件](docs/TD.md)第 6 節 |
 

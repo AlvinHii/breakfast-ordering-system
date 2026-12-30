@@ -22,6 +22,8 @@ CI 設定在 `.github/workflows/ci.yml`。開啟或更新以 `main` 為目標的
 
 Render 在 main 沒有檢查或有失敗檢查時不自動部署；全數通過後才部署。手動部署可繞過這項自動部署條件，平常請使用 PR 流程。
 
+**目前的實際情況**：2026/12/22 確認過 Dashboard 的 Auto-Deploy 是 After CI Checks Pass，但 2026/11/17 之後的更新都沒有自動部署，原因還沒找到。合併後先確認 main 的檢查通過，再到 Render 按 Manual Deploy → Deploy latest commit。
+
 ## 驗證與失敗排查
 
 1. GitHub → Actions → CI，確認 `PostgreSQL integration tests` 顯示綠色；PR 的測試通過不等於已上線。
@@ -62,7 +64,7 @@ SELECT value FROM breakfast_shop.system_state WHERE key = 'schema_version';
 
 ## 報告說明
 
-「開啟或更新 PR 時，GitHub Actions 會用獨立測試資料庫檢查。合併 main 後，該版本測試通過才由 Render 自動更新網站。」
+「開啟或更新 PR 時，GitHub Actions 會用獨立測試資料庫檢查。合併 main 後，該版本測試通過才部署到 Render。」
 
 只有在 GitHub 實際綠燈且 Render 已核對同一版部署後，才能說整條 CI/CD 已驗證。
 
