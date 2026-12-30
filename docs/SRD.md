@@ -4,7 +4,7 @@
 
 > **專案名稱**：北寧路早餐店 線上點餐與製作管理系統  
 > **版本**：Iteration 3（0.11 版）  
-> **更新日期**：2026/12/30  
+> **更新日期**：2026/12/31  
 > **組員**：許能翔、陳科宇、林偉翔、江宗衡、簡誌均  
 > **專案相關資源**：
 > * **User Story Map (Miro)**：[Miro](https://miro.com/app/board/uXjVEampUjg=/?moveToWidget=3458764688564190269)
@@ -15,6 +15,7 @@
 > * **Iteration 1 實作成果影片**：[Youtube](https://www.youtube.com/watch?v=fi60h_EUN3s&feature=youtu.be)
 > * **Iteration 2 實作成果影片**：[Youtube](https://youtu.be/4qiY5Dn7vMs)
 > * **Iteration 3 實作成果影片**：[Youtube](https://youtu.be/X7-JgUvkjRE)
+> * **最終版成果影片**：[Youtube](https://youtu.be/WjKs3dP-P0M)
 
 
 
@@ -32,7 +33,7 @@
 | 0.8 | Iteration 3 後的改善：新增 FR-27 線上點餐選內用或外帶（US-27）、FR-28 線上訂單的付款紀錄（US-28）；今日帳單分出線上的現金、行動支付與未付款；更新 OC-01、OC-02、OC-06、UI-04～UI-06、UI-14、故事地圖與 API 一覽 | 2026/12/23 |
 | 0.9 | Iteration 3 後的改善：新增 FR-29 未取餐與暫停線上點餐（US-29）；更新 OC-02、OC-04、FR-6、FR-7、FR-9、FR-14、FR-15、FR-22、FR-25、UI-04～UI-08、UI-10、UI-14、故事地圖、狀態機與 API 一覽；效能需求補充壓力測試 | 2026/12/23 |
 | 0.10 | Iteration 3 後的改善：訂單累積到數千筆後仍維持速度，功能與畫面不變；更新效能需求的說明、故事地圖與迭代規劃 | 2026/12/24 |
-| 0.11 | 最終版：部署方式改成符合實際的說明（`main` 測試通過後才部署到 Render），更新 Miro 連結；功能不變 | 2026/12/30 |
+| 0.11 | 最終版：部署方式改成符合實際的說明（`main` 測試通過後才部署到 Render），更新 Miro 連結，補上最終版成果影片；功能不變 | 2026/12/31 |
 
 
 ## 目錄
